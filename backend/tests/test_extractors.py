@@ -52,8 +52,125 @@ def test_pdf_drawn_commas_and_column_labels(tmp_path):
     t = extract(p, "pdf", max_pdf_pages=500, ocr=None).segments[0].text
     assert "11.958,14" in t and "11.95814" not in t  # the drawn comma is back
     assert "100505" in t  # a date box (a tick between every pair of digits) is left alone
-    assert "Gesamtkosten 104,12" in t and "Auszahlungsbetrag 982,90" in t  # each amount gets its column label
+    assert "Gesamtkosten: 104,12" in t and "Auszahlungsbetrag: 982,90" in t  # each amount gets its column label
     assert "Gesamt-Brutto 11.958,14" in t  # labelled on its own line: nothing added
+
+
+def _right(page, x_right, y, s, size=9):
+    """Right-aligned amount, like a payroll or invoice column."""
+    import pymupdf
+
+    page.insert_text((x_right - pymupdf.get_text_length(s, "helv", size), y), s, fontname="helv", fontsize=size)
+
+
+def _table_payslip_pdf(path):
+    """A payslip table with made-up numbers: a two-line "lfd. / Monat" and a "Jahr" header far above the rows, one
+    monthly amount with a drawn decimal comma, and a closing sentence under the table."""
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+
+    def text(x, y, s, size=9, font="helv"):
+        page.insert_text((x, y), s, fontname=font, fontsize=size)
+
+    text(48, 60, "Abrechnung der Brutto/Netto-Bezüge für Mai 2024", 11)
+    text(48, 120, "Bezeichnung")
+    text(330, 112, "lfd.")
+    text(330, 120, "Monat")
+    text(450, 120, "Jahr")
+    rows = [("Gesamtbrutto", "3.200,00", "16.000,00"), ("Lohnsteuer", "412,50", "2.062,50"),
+            ("Solidaritätszuschlag", "0,00", "0,00"), ("Auszahlungsbetrag", "2.006,33", "10.031,65")]
+    y = 136
+    for label, month, year in rows:
+        text(48, y, label)
+        _right(page, 370, y, month)
+        _right(page, 490, y, year)
+        y += 13
+    # Nettobezug 2.106,33 in Courier with the comma drawn as a tick (reads "2.10633" without the fix)
+    text(48, y, "Nettobezug")
+    cw = 6.0
+    text(370 - cw * 7, y, "2.10633", size=10, font="cour")
+    page.draw_line((370 - cw * 2, y - 0.6), (370 - cw * 2, y + 1.6), width=0.24)
+    _right(page, 490, y, "10.531,65")
+    text(48, y + 40, "Bitte prüfen Sie die Angaben und melden Sie Fehler an die Personalabteilung.")
+    doc.save(str(path))
+    doc.close()
+
+
+def test_pdf_payslip_table_month_and_year(tmp_path):
+    from app.services.chunker import chunk_segments
+
+    p = tmp_path / "payslip_table.pdf"
+    _table_payslip_pdf(p)
+    seg = extract(p, "pdf", max_pdf_pages=5, ocr=None).segments[0]
+    t = seg.text
+    assert "Gesamtbrutto · lfd. Monat: 3.200,00" in t and "Gesamtbrutto · Jahr: 16.000,00" in t
+    assert "Lohnsteuer · lfd. Monat: 412,50" in t and "Lohnsteuer · Jahr: 2.062,50" in t
+    assert "Solidaritätszuschlag · lfd. Monat: 0,00" in t and "Solidaritätszuschlag · Jahr: 0,00" in t
+    assert "Auszahlungsbetrag · lfd. Monat: 2.006,33" in t and "Auszahlungsbetrag · Jahr: 10.031,65" in t
+    assert "Nettobezug · lfd. Monat: 2.106,33" in t  # drawn comma restored inside the table too
+    assert "Nettobezug · Jahr: 10.531,65" in t
+    # the plain text is kept, and the labelled lines follow the table's last row, before the closing sentence
+    plain = [line.split() for line in t.splitlines()]
+    assert ["Gesamtbrutto", "3.200,00", "16.000,00"] in plain
+    assert t.index("Nettobezug") < t.index("Gesamtbrutto · lfd. Monat") < t.index("Bitte prüfen")
+    # one chunk holds the page heading (the month) and the labelled lines together
+    chunks = chunk_segments([seg])
+    assert any("Mai 2024" in c.text and "Auszahlungsbetrag · lfd. Monat: 2.006,33" in c.text for c in chunks)
+
+
+def _table_invoice_pdf(path):
+    """An invoice with made-up numbers: item rows under "Unit price" / "Amount" and totals in the Amount column."""
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+
+    def text(x, y, s, size=9):
+        page.insert_text((x, y), s, fontname="helv", fontsize=size)
+
+    text(48, 60, "INVOICE INV-30981", 14)
+    text(48, 80, "Invoice date: 3 June 2024")
+    for x, h in ((48, "Pos"), (80, "Description"), (300, "Qty"), (380, "Unit price"), (480, "Amount")):
+        text(x, 120, h)
+    items = [("1", "USB-C dock", "2", "89.90", "179.80"), ("2", "Monitor arm", "1", "1,049.00", "1,049.00")]
+    y = 136
+    for pos, desc, qty, unit, amount in items:
+        text(48, y, pos)
+        text(80, y, desc)
+        text(300, y, qty)
+        _right(page, 420, y, unit)
+        _right(page, 520, y, amount)
+        y += 13
+    for label, amount in (("Subtotal", "1,228.80"), ("VAT 19%", "233.47"), ("Total due", "1,462.27")):
+        text(380, y + 6, label)
+        _right(page, 520, y + 6, amount)
+        y += 13
+    text(48, y + 40, "Payment within 14 days. Thank you for your order.")
+    doc.save(str(path))
+    doc.close()
+
+
+def test_pdf_invoice_table(tmp_path):
+    p = tmp_path / "invoice.pdf"
+    _table_invoice_pdf(p)
+    t = extract(p, "pdf", max_pdf_pages=5, ocr=None).segments[0].text
+    assert "USB-C dock · Unit price: 89.90" in t and "USB-C dock · Amount: 179.80" in t
+    assert "Monitor arm · Unit price: 1,049.00" in t and "Monitor arm · Amount: 1,049.00" in t
+    assert "Subtotal · Amount: 1,228.80" in t and "VAT 19% · Amount: 233.47" in t
+    assert "Total due · Amount: 1,462.27" in t
+
+
+def test_pdf_prose_gets_no_table_lines(tmp_path):
+    """Amounts inside sentences (wrapped lines above them) must not become table cells."""
+    from tests.fixtures.make_fixtures import DOCS
+
+    for name, body in DOCS.items():
+        p = tmp_path / "doc.pdf"
+        _pdf(p, body)
+        t = "\n".join(s.text for s in extract(p, "pdf", max_pdf_pages=5, ocr=None).segments)
+        assert " · " not in t, name
 
 
 def test_pdf_page_limit(tmp_path):
