@@ -24,3 +24,9 @@ apps/desktop/src-tauri/binaries/
 Thumbs.db
 .idea/
 .vscode/
+
+# Private eval data (SS-1): real payslips live in %LOCALAPPDATA%\SmartSpaceEval, never in the repo.
+# Only scripts/eval/*.example.json is committed.
+SmartSpaceEval/
+scripts/eval/*.json
+!scripts/eval/*.example.json

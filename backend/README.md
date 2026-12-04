@@ -123,6 +123,22 @@ uv run --python 3.11 pytest -q                       # ~3 min, offline (hash emb
 uv run --python 3.11 python -m tests.search_eval     # recall@3/@10 against a running backend that indexed demo_workspace
 ```
 
+### Answer-quality eval (amounts, SS-1)
+
+`scripts/eval_numbers.py` (stdlib only) asks a fixed question list against a running backend and checks each answer for
+the expected amount and cited file. Prints correct / wrong / not found per question, score, median answer time and model.
+
+```powershell
+python scripts\eval_numbers.py                                     # %LOCALAPPDATA%\SmartSpaceEval\payslips.json, port 8765, token dev
+python scripts\eval_numbers.py --cases scripts\eval\payslips.example.json   # smoke test on demo_workspace
+python scripts\eval_numbers.py --compare <older results .json>     # per-question diff vs an earlier run
+```
+
+Real payslip questions are private: keep them in `%LOCALAPPDATA%\SmartSpaceEval\` (results JSONs land there too). The
+script refuses a cases file inside the repo unless it is git-ignored; only `*.example.json` is committed. Amounts match
+by value (`2.345,67` = `2345,67` = `2,345.67`); `--exact` requires the expected spelling. Per case, `reject` lists
+amounts that make an answer wrong (e.g. the year-to-date value next to the monthly one).
+
 `test_units.py` (RRF, FTS escaping, snippets, tiers, `-ngl`, paths, junction escape, exclusion globs), `test_chunker.py`,
 `test_extractors.py` (incl. encrypted/corrupt PDFs, OCR), `test_api.py` (auth, error shapes, validation, workspace
 rules, CORS, search-only chat, OpenAPI paths), `test_downloads.py` (allowlist, resume, checksum, cancel),

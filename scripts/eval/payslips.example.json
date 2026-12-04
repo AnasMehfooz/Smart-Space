@@ -1,0 +1,11 @@
+{
+  "notes": "EXAMPLE ONLY, made-up values. Real payslip questions go in %LOCALAPPDATA%\\SmartSpaceEval\\payslips.json (never commit them). These cases match the fixture/demo workspace (scripts/make_demo_workspace.ps1), so this file doubles as a smoke test. Fields: id, q, expect (string or list; German format), source (rel_path or file name; optional), reject (amounts that make the answer wrong, e.g. the year-to-date value; optional), filters (passed to the chat API; optional).",
+  "cases": [
+    {"id": "rent-cold", "q": "Wie hoch ist die monatliche Kaltmiete?", "expect": "950,00", "source": "Housing/Mietvertrag_2024.pdf", "reject": ["180,00"]},
+    {"id": "rent-extra", "q": "Wie hoch ist die Vorauszahlung für Betriebskosten?", "expect": "180,00", "source": "Housing/Mietvertrag_2024.pdf", "reject": ["950,00"]},
+    {"id": "deposit", "q": "How much is the rental deposit?", "expect": "2.850,00", "source": "Mietvertrag_2024.pdf"},
+    {"id": "tax-refund", "q": "Wie hoch ist meine Steuererstattung für 2023?", "expect": "1.240", "source": "Finance/Steuererklaerung_2023.pdf", "reject": ["7.910"]},
+    {"id": "invoice-total", "q": "What was the total on the laptop invoice?", "expect": "1.299,00", "source": "Finance/Invoice_Laptop_2024.pdf", "reject": ["1.091,60"]},
+    {"id": "invoice-vat", "q": "How much VAT did I pay for the laptop?", "expect": "207,40", "source": "Finance/Invoice_Laptop_2024.pdf"}
+  ]
+}
