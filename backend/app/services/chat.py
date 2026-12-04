@@ -13,6 +13,7 @@ from starlette.concurrency import run_in_threadpool
 from app.db import utcnow
 from app.errors import AppError
 from app.logging_setup import get_logger
+from app.services.facts import asked_periods, period_text
 from app.services.files import short_summary
 from app.services.language import detect_language
 
@@ -162,6 +163,62 @@ class AmountFixer:
         return self._fix(out)
 
 
+# A question that asks for an amount: its answer is checked before it is shown (see ungrounded_amounts).
+_AMOUNT_QUESTION = re.compile(
+    r"how much|wie ?viel|wie hoch|betrag|amount|total|summe|gesamt|price|preis|\bcost|kosten|kostet|netto|brutto|"
+    r"\bnet\b|gross|\bpay\b|paid|payout|salary|gehalt|lohn|auszahl|überwie|steuer|\btax|miete|\brent\b|deposit|"
+    r"kaution|invoice|rechnung|€|\beur\b|euro|balance|saldo|\bfee|gebühr|beitrag|refund|erstattung|contribution|"
+    r"insurance|versicherung|abzug|deduct",
+    re.IGNORECASE)
+# An amount in an answer: 1.234,56 / 1,234.56 / 950,00 / 950 € (other numbers such as dates are not checked)
+_MONEY = re.compile(r"(?<![\d.,])-?(?:\d{1,3}(?:[.,]\d{3})+|\d+)[.,]\d{2}(?![\d]|[.,]\d)|"
+                    r"(?<![\d.,])\d[\d.,]*(?=\s?(?:€|EUR\b|Euro\b))")
+GROUNDING_HINT = ("Note: quote every amount exactly as one of the sources writes it, for exactly the month and the "
+                  "line that was asked for. If no source gives that amount, say that you could not find it.")
+
+
+def asks_for_amount(question: str) -> bool:
+    return bool(_AMOUNT_QUESTION.search(question or ""))
+
+
+def ungrounded_amounts(answer: str, source_texts: list[str], question: str = "") -> list[str]:
+    """Amounts in an answer that no source contains and the question did not name. A sum or difference of two source
+    amounts passes when the answer also names one of them (a small model's "950,00 + 180,00 = 1.130,00"); without
+    that, a payslip's forty amounts would make almost any number some sum. A wrong month's amount is in the sources
+    and passes: that is what the month focus and the exact answers are for."""
+    known = number_set(question)
+    values: list[float] = []
+    for text in source_texts:
+        known |= number_set(text)
+        for m in _MONEY.finditer(text or ""):
+            c = canon_number(m.group(0))
+            if c:
+                values.append(float(c))
+    values = list(dict.fromkeys(values))[:300]
+    named = {round(float(c), 2) for c in number_set(answer) if c in known}
+    bad: list[str] = []
+    for m in _MONEY.finditer(answer or ""):
+        c = canon_number(m.group(0))
+        if c is None or c in known:
+            continue
+        v = round(float(c), 2)
+        if named and any(abs(a + b - v) < 0.005 or abs(abs(a - b) - v) < 0.005
+                         for a in values if round(a, 2) in named for b in values):
+            continue
+        bad.append(m.group(0))
+    return bad
+
+
+_DE_HINT = re.compile(r"\b(?:wie|was|wann|welche[rsmn]?|mein\w*|der|die|das|im|ist|war|hoch|viel|und|für|zeig\w*|"
+                      r"netto|brutto|januar|februar|mai|juni|juli|oktober|dezember|\w*rechnung\w*|gehalt\w*|"
+                      r"lohn\w*|steuer\w*|miete\w*|kaution)\b|[äöüß]", re.IGNORECASE)
+
+
+def question_language(text: str) -> str:
+    """'de' or 'en'; short questions are too short for the detector, so a few German words decide."""
+    return detect_language(text) or ("de" if _DE_HINT.search(text or "") else "en")
+
+
 def _interleave(lists: list[list[dict[str, Any]]], key: str, limit: int,
                 max_per_file: int | None = None) -> list[dict[str, Any]]:
     """Merge ranked lists (search for the rewritten and for the original question) by taking turns:
@@ -308,14 +365,19 @@ class ChatService:
     def _prompt(self, name: str) -> str:
         return (self.ctx.cfg.prompts_dir / name).read_text(encoding="utf-8")
 
-    def _file_notes(self, file_ids: list[int]) -> dict[int, tuple[str | None, str | None]]:
-        """doc_type and a one-line summary per file, so the model knows what each source is."""
+    def _file_notes(self, file_ids: list[int]) -> dict[int, tuple[str | None, str | None, str | None]]:
+        """doc_type, a one-line summary and the month (payslips, invoices) per file, so the model knows what each
+        source is."""
         if not file_ids:
             return {}
+        qs = ",".join("?" * len(file_ids))
         rows = self.db.query(
-            f"SELECT file_id, summary, doc_type FROM summaries WHERE file_id IN ({','.join('?' * len(file_ids))})",
-            file_ids)
-        return {r["file_id"]: (r["doc_type"], short_summary(r["summary"], LABEL_SUMMARY_CHARS)) for r in rows}
+            f"SELECT f.id AS file_id, s.summary, s.doc_type, d.kind, d.period FROM files f "
+            f"LEFT JOIN summaries s ON s.file_id = f.id LEFT JOIN doc_info d ON d.file_id = f.id "
+            f"WHERE f.id IN ({qs})", file_ids)
+        return {r["file_id"]: (r["kind"] if r["kind"] in ("payslip", "invoice") else r["doc_type"],
+                               short_summary(r["summary"], LABEL_SUMMARY_CHARS) if r["summary"] else None,
+                               r["period"]) for r in rows}
 
     def build_messages(self, history: list[dict[str, str]], question: str, chunks: list[dict[str, Any]],
                        ctx_size: int, hint: str | None = None) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
@@ -338,9 +400,11 @@ class ChatService:
         for fid, group in groups.items():
             n = len(labelled) + 1
             first = group[0]
-            doc_type, short = notes.get(fid, (None, None))
+            doc_type, short, period = notes.get(fid, (None, None, None))
             block = f'[{n}] (file: {first["name"]}'
             block += f" · {doc_type}" if doc_type and doc_type != "other" else ""
+            # Several payslips look alike; the month in the label keeps the model on the asked one.
+            block += f" · month: {period_text(period, 'en')}" if period else ""
             # A small model otherwise gives an undated receipt the date of another source (seen: 6/12 answers).
             block += " · no date" if not any(_DATE.search(c["text"]) for c in group) else ""
             block += f' · "{short}"' if short else ""
@@ -374,6 +438,23 @@ class ChatService:
         cards2, chunks2 = search(original, filters, FILE_CARDS, k, 2)
         return (_interleave([cards, cards2], "file_id", FILE_CARDS),
                 _interleave([chunks, chunks2], "chunk_id", k, max_per_file=2))
+
+    def _exact(self, original: str, query: str, filters: "SearchFilters | None", lang: str,
+               cards: list[dict[str, Any]]):
+        """SS-3: an answer for a key field (net pay, payout, invoice total, ...) straight from the stored values."""
+        facts = self.ctx.facts
+        facts.backfill()
+        allowed = self.ctx.search.allowed_ids(filters)
+        scores = {c["file_id"]: c["score"] for c in cards}
+        ans = facts.answer(original, lang, allowed, scores)
+        if ans is None and " ".join(query.lower().split()) != " ".join(original.lower().split()):
+            ans = facts.answer(query, lang, allowed, scores)  # a follow-up ("and in September?") after its rewrite
+        return ans
+
+    def _focus(self, original: str, query: str, chunks: list[dict[str, Any]],
+               filters: "SearchFilters | None") -> tuple[list[dict[str, Any]], dict[str, int]]:
+        allowed = self.ctx.search.allowed_ids(filters)
+        return self.ctx.facts.focus(original if asked_periods(original) else query, chunks, allowed)
 
     @staticmethod
     def _worth_retry(cards: list[dict[str, Any]]) -> bool:
@@ -463,7 +544,7 @@ class ChatService:
             raise AppError("VALIDATION_ERROR", "Message must not be empty")
         if session_id in self._active:
             raise AppError("VALIDATION_ERROR", "This chat is already generating an answer")
-        lang = detect_language(content) or "en"
+        lang = question_language(content)
         user_id, is_first = self._save_user(session_id, content)
         history = self._history(session_id, user_id)
         llm = self.ctx.models.active("llm")
@@ -477,6 +558,7 @@ class ChatService:
         usage: dict[str, int] = {}
         gate = False
         failed = False
+        exact_answer = False
         try:
             yield "meta", {"message_id": assistant_id, "user_message_id": user_id,
                            "model_id": llm.id if llm else None, "search_only": search_only}
@@ -492,7 +574,19 @@ class ChatService:
             k = int(self.ctx.settings.get("rag_top_k"))
             cards, chunks = await run_in_threadpool(self._retrieve, content, query, filters, k)
             yield "files", {"results": cards}
-            if search_only:
+            exact = await run_in_threadpool(self._exact, content, query, filters, lang, cards)
+            if exact is None and not search_only and chunks:
+                chunks, focus = await run_in_threadpool(self._focus, content, query, chunks, filters)
+                if focus.get("dropped") or focus.get("added"):
+                    log.info("chat_month_focus", **focus)
+            if exact is not None:
+                # SS-3: the value comes from the file, not from the model
+                exact_answer = True
+                log.info("chat_exact_answer", fields=exact.fields, found=exact.found, sources=len(exact.citations))
+                answer = exact.text
+                citations = exact.citations
+                yield "token", {"t": answer}
+            elif search_only:
                 answer = NO_LLM.get(lang, NO_LLM["en"])
                 yield "token", {"t": answer}
             elif not chunks:
@@ -505,29 +599,50 @@ class ChatService:
                 await run_in_threadpool(self.ctx.llm.ensure_ready)
                 ctx_size = int(self.ctx.llm.ctx_size or 4096)
                 messages, labelled = self.build_messages(history, content, chunks, ctx_size)
-                state = {"refused": False}
-                retry = bool(labelled) and self._worth_retry(cards)
+                check_refusal = bool(labelled) and self._worth_retry(cards)
+                # An amount question is answered in one piece after its amounts were checked against the sources,
+                # so a made-up number never reaches the screen (the answer is short; only streaming is lost).
+                hold = asks_for_amount(content)
                 fixer = AmountFixer([c["text"] for c in chunks])
-                async for t in self._stream_checked(messages, stop_event, usage, state, check=retry):
-                    if t := fixer.feed(t):
-                        answer += t
-                        yield "token", {"t": t}
-                if t := fixer.flush():
-                    answer += t
-                    yield "token", {"t": t}
-                if state["refused"] and not stop_event.is_set():
-                    # The small model said "not found" although search clearly found a file: ask once more,
-                    # naming the best source. The first attempt was held back, so the user only sees this one.
-                    log.info("chat_refusal_retry")
-                    messages, labelled = self.build_messages(history, content, chunks, ctx_size,
-                                                             hint=self._retry_hint(labelled[0]))
-                    async for t in self._stream_checked(messages, stop_event, usage, state, check=False):
+                for attempt in range(2):
+                    state = {"refused": False}
+                    text = ""
+                    async for t in self._stream_checked(messages, stop_event, usage, state,
+                                                        check=check_refusal and attempt == 0):
                         if t := fixer.feed(t):
+                            if hold:
+                                text += t
+                            else:
+                                answer += t
+                                yield "token", {"t": t}
+                    if t := fixer.flush():
+                        if hold:
+                            text += t
+                        else:
                             answer += t
                             yield "token", {"t": t}
-                    if t := fixer.flush():
-                        answer += t
-                        yield "token", {"t": t}
+                    if state["refused"] and attempt == 0 and not stop_event.is_set():
+                        # The small model said "not found" although search clearly found a file: ask once more,
+                        # naming the best source. The first attempt was held back, so the user only sees this one.
+                        log.info("chat_refusal_retry")
+                        messages, labelled = self.build_messages(history, content, chunks, ctx_size,
+                                                                 hint=self._retry_hint(labelled[0]))
+                        continue
+                    if hold:
+                        bad = [] if stop_event.is_set() else ungrounded_amounts(  # earlier turns count as named
+                            text, [c["text"] for c in chunks], "\n".join([content, *(m["content"] for m in history)]))
+                        if bad and attempt == 0:
+                            log.info("chat_ungrounded_retry", count=len(bad))
+                            messages, labelled = self.build_messages(history, content, chunks, ctx_size,
+                                                                     hint=GROUNDING_HINT)
+                            continue
+                        if bad:  # still an amount that is in no file: "not found" is better than a wrong number
+                            log.info("chat_ungrounded_refused", count=len(bad))
+                            text = NOT_FOUND.get(lang, NOT_FOUND["en"])
+                        if text:
+                            answer += text
+                            yield "token", {"t": text}
+                    break
                 if fixer.fixed:
                     log.info("chat_amounts_fixed", count=fixer.fixed)
                 # An answer that says it found nothing must not cite files; clients show the files event instead.
@@ -563,4 +678,4 @@ class ChatService:
             self._finish_assistant(assistant_id, answer, citations, usage.get("tokens_in"), usage.get("tokens_out"))
         yield "done", {"message_id": assistant_id, "tokens_in": usage.get("tokens_in"),
                        "tokens_out": usage.get("tokens_out"), "took_ms": int((time.monotonic() - t0) * 1000),
-                       "stopped": stop_event.is_set(), "failed": failed}
+                       "stopped": stop_event.is_set(), "failed": failed, "exact": exact_answer}

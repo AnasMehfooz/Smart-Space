@@ -137,7 +137,40 @@ python scripts\eval_numbers.py --compare <older results .json>     # per-questio
 Real payslip questions are private: keep them in `%LOCALAPPDATA%\SmartSpaceEval\` (results JSONs land there too). The
 script refuses a cases file inside the repo unless it is git-ignored; only `*.example.json` is committed. Amounts match
 by value (`2.345,67` = `2345,67` = `2,345.67`); `--exact` requires the expected spelling. Per case, `reject` lists
-amounts that make an answer wrong (e.g. the year-to-date value next to the monthly one).
+amounts that make an answer wrong (e.g. the year-to-date value next to the monthly one); `"not_found": true` marks a
+question whose answer is not in the files (any amount in the answer is wrong). The `exact` column shows which answers
+came from stored fields instead of the model.
+
+**Synthetic set** (made-up payslips, invoices and letters; safe to share): `tests/fixtures/synthetic_docs.py` builds
+14 PDFs (German DATEV-like payslips with Monat/Jahr columns, a student job in the same month, English payslips in
+`1,950.00` format, German/English invoices incl. two VAT rates and a label-above layout, plus distractors), and
+`scripts/eval/synthetic.example.json` holds 35 questions for them (EN + DE, 4 must say "not found"). Run it on its own
+data folder so your real index is untouched; models already on the PC are found and hard-linked, not downloaded again:
+
+```powershell
+cd backend; uv run python -m tests.fixtures.synthetic_docs $env:LOCALAPPDATA\SmartSpaceEval\synthetic; cd ..
+scripts\dev_backend.ps1 -DataDir $env:LOCALAPPDATA\SmartSpaceEval\synthetic-data -Port 8800   # pick the models once in the app
+python scripts\eval_numbers.py --port 8800 --cases scripts\eval\synthetic.example.json --setup $env:LOCALAPPDATA\SmartSpaceEval\synthetic
+```
+
+`tests/test_answer_quality.py` runs the same set offline (hash embedder + stub LLM): it checks every exact answer
+(no wrong amount allowed), the "not found" for a missing month, the month focus, and that the expected value reaches
+the model's sources for the other questions. Add `-s` for the per-question table.
+
+### Exact answers for key fields (SS-3)
+
+At extraction time `app/services/facts.py` reads a few fields per payslip (gross, net, payout, income/church tax,
+solidarity surcharge, health/pension/unemployment/care insurance; this month and year to date) and invoice (total,
+net, VAT, number, date), with the month of each page, into `doc_info` / `doc_fields` (migration 0002; files indexed
+earlier are read from their stored chunks on the first chat). A field whose best lines disagree (two VAT rates) is not
+stored. In the chat, a question that clearly names such a field (EN or DE, e.g. "Wie hoch war mein Netto im Oktober
+2026?", "VAT on the Elektro Schmitz invoice?") is answered from a template with the file's own value and a citation,
+without the model; "not found" is answered the same way when every payslip's month is known and the asked month has
+none. Why/compare questions, relative dates ("last month"), negations, and shop/employer names that no candidate file
+mentions go to the model as before. For the model, payslips and invoices of another month than the one asked are
+dropped from the sources (the asked month's file is added when search ranked it too low), each source is labelled
+with its month, and an answer to an amount question is shown only after every amount in it was found in the sources
+(one retry, then "not found").
 
 `test_units.py` (RRF, FTS escaping, snippets, tiers, `-ngl`, paths, junction escape, exclusion globs), `test_chunker.py`,
 `test_extractors.py` (incl. encrypted/corrupt PDFs, OCR), `test_api.py` (auth, error shapes, validation, workspace

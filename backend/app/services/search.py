@@ -54,11 +54,32 @@ MONTHS: dict[str, tuple[str, ...]] = {
 }
 MONTHS.update({de: (en,) for en, des in list(MONTHS.items()) for de in des})
 
+# Money words people ask in one language about files in the other ("VAT on the bookshop invoice" for a German
+# "Rechnung" with "MwSt."). Keyword search only; the vector search keeps the question as it is.
+FINANCE_TERMS: dict[str, tuple[str, ...]] = {
+    "vat": ("mwst", "ust", "umsatzsteuer", "mehrwertsteuer"), "invoice": ("rechnung",), "bill": ("rechnung",),
+    "payslip": ("abrechnung", "gehaltsabrechnung", "lohnabrechnung"), "salary": ("gehalt",), "wage": ("lohn",),
+    "net": ("netto",), "gross": ("brutto",), "payout": ("auszahlungsbetrag",), "deposit": ("kaution",),
+    "rent": ("miete", "kaltmiete"), "tax": ("steuer", "lohnsteuer"), "insurance": ("versicherung",),
+    "electrician": ("elektro", "elektriker"), "bookshop": ("buchhandlung",), "bookstore": ("buchhandlung",),
+    "bike": ("fahrrad",), "bicycle": ("fahrrad",), "repair": ("reparatur", "werkstatt"), "total": ("gesamtbetrag",),
+    "liability": ("haftpflicht",), "premium": ("beitrag",), "pension": ("rentenversicherung",),
+    "electricity": ("strom", "stromrechnung"), "phone": ("telefon", "mobilfunk"),
+}
+for _en, _des in list(FINANCE_TERMS.items()):
+    for _de in _des:
+        FINANCE_TERMS[_de] = tuple(dict.fromkeys((*FINANCE_TERMS.get(_de, ()), _en)))
+
 
 def query_terms(q: str) -> list[str]:
     out: list[str] = []
-    for t in _TERM.findall(q.lower()):
+    words = _TERM.findall(q.lower())
+    for t in words:  # the question's own words first, so the 32-term cap never drops one of them
         for x in (t, *MONTHS.get(t, ())):
+            if x not in out:
+                out.append(x)
+    for t in words:
+        for x in FINANCE_TERMS.get(t, ()):
             if x not in out:
                 out.append(x)
     return out[:32]
@@ -173,6 +194,10 @@ class SearchService:
             clauses.append("f.mtime_ns <= ?")
             params.append(to_ns(f.date_to, end=True))
         return " AND ".join(clauses), params
+
+    def allowed_ids(self, f: "SearchFilters | None") -> list[int] | None:
+        """File ids the filters allow; None when there are no filters."""
+        return self._allowed_ids(f)
 
     def _allowed_ids(self, f: "SearchFilters | None") -> list[int] | None:
         where, params = self._filter_clause(f)

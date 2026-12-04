@@ -148,6 +148,8 @@ class PurgeService:
                 n_chunks = conn.execute("DELETE FROM chunks").rowcount
                 n_summ = conn.execute("DELETE FROM summaries").rowcount
                 n_tags = conn.execute("DELETE FROM file_tags").rowcount
+                conn.execute("DELETE FROM doc_fields")  # amounts read from payslips and invoices (SS-3)
+                conn.execute("DELETE FROM doc_info")
                 conn.execute("DELETE FROM tags")
                 conn.execute("DELETE FROM jobs")
                 conn.execute(
@@ -173,6 +175,8 @@ class PurgeService:
                 n_chunks = conn.execute(f"DELETE FROM chunks WHERE file_id IN ({qs})", ids).rowcount
                 n_summ = conn.execute(f"DELETE FROM summaries WHERE file_id IN ({qs})", ids).rowcount
                 n_tags = conn.execute(f"DELETE FROM file_tags WHERE file_id IN ({qs})", ids).rowcount
+                conn.execute(f"DELETE FROM doc_fields WHERE file_id IN ({qs})", ids)
+                conn.execute(f"DELETE FROM doc_info WHERE file_id IN ({qs})", ids)
                 conn.execute(f"DELETE FROM jobs WHERE file_id IN ({qs})", ids)
                 conn.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM file_tags)")
                 conn.execute(

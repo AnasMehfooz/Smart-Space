@@ -26,6 +26,7 @@ from app.logging_setup import get_logger
 from app.services.chunker import chunk_segments
 from app.services.extractors import ExtractError, extract, kind_for_ext
 from app.services.extractors.image_ocr import OcrEngine
+from app.services.facts import FactService, extract_facts
 from app.services.hardware import battery_status
 from app.services.language import detect_language
 from app.services.paths import ExclusionMatcher, is_hidden, is_link_or_junction, is_within
@@ -687,6 +688,8 @@ class IndexService:
         conn.execute("DELETE FROM chunks WHERE file_id = ?", (file_id,))
         conn.execute("DELETE FROM summaries WHERE file_id = ?", (file_id,))
         conn.execute("DELETE FROM file_tags WHERE file_id = ? AND source = 'ai'", (file_id,))
+        conn.execute("DELETE FROM doc_fields WHERE file_id = ?", (file_id,))
+        conn.execute("DELETE FROM doc_info WHERE file_id = ?", (file_id,))
 
     def remove_files(self, file_ids: list[int]) -> None:
         """A file disappeared from disk: drop its row (chunks, summary, tags, jobs cascade) and vectors."""
@@ -868,6 +871,7 @@ class IndexService:
             return
         language = detect_language("\n".join(seg.text for seg in result.segments)[:2000])
         chunks = chunk_segments(result.segments, int(s.get("chunk_target_chars")), int(s.get("chunk_overlap_chars")))
+        facts = extract_facts(((seg.page, seg.text) for seg in result.segments), row["name"])
         emb_id = self.ctx.embedders.active_model_id() or ""
         now = utcnow()
         with self.db.write() as conn:
@@ -879,6 +883,7 @@ class IndexService:
                 "embedding_model) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 [(fid, i, c.source, c.page_start, c.page_end, c.text, c.char_count, emb_id) for i, c in enumerate(chunks)],
             )
+            FactService.write(conn, fid, facts)
             conn.execute(
                 "UPDATE files SET size_bytes=?, mtime_ns=?, content_hash=?, language=?, page_count=?, "
                 "status='processing', skip_reason=NULL, error_message=NULL, summary_state='none', updated_at=? WHERE id=?",

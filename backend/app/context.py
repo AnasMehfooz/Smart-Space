@@ -17,6 +17,7 @@ from app.services.chat import ChatService
 from app.services.downloads import DownloadManager
 from app.services.embedder import EmbedderManager
 from app.services.events import EventBus
+from app.services.facts import FactService
 from app.services.files import FilesService
 from app.services.hardware import HardwareService
 from app.services.indexer import PRIORITY_CHANGED, IndexService
@@ -69,6 +70,7 @@ class AppContext:
         self.summarizer = Summarizer(self)
         self.watcher = WatcherService(self)
         self.search = SearchService(self)
+        self.facts = FactService(self)
         self.files = FilesService(self)
         self.chat = ChatService(self)
         self.purge = PurgeService(self)

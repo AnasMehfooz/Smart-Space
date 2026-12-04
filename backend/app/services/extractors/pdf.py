@@ -227,6 +227,10 @@ def table_values(page: Any, fixes: dict[str, str] | None = None) -> list[tuple[s
                     break
                 hit = max((c for c in above if _overlap(c, x0, x1) > 0), key=lambda c: _overlap(c, x0, x1), default=None)
                 if hit is None:
+                    # A row with amounts only in other columns ("Overtime" has no year-to-date value) is still
+                    # part of the table: the header is measured from it, not from the last amount in this column.
+                    if any(c.amount for c in above):
+                        y = above_y
                     continue
                 if hit.amount:
                     y = above_y

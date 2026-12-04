@@ -16,10 +16,21 @@ Standard library only, so any Python >= 3.10 runs it. Every run writes a results
 goes to the private eval folder, not the repo).
 
 Verdicts per question:
-    correct    the expected amount is in the answer, no "reject" amount is, and (if given) the expected file is cited
-    wrong      the answer names other amounts, a reject amount, or cites the wrong file
+    correct    the expected amount is in the answer, no "reject" amount is, and (if given) the expected file is cited;
+               for a case with "not_found": true, the answer says it could not find it (and names no amount)
+    wrong      the answer names other amounts, a reject amount, or cites the wrong file; for a "not_found" case,
+               any amount
     not found  the model refused or the answer holds no amount at all
     error      the backend returned an error event or the request failed
+
+An expected value with letters ("INV-77381") or a date ("12.03.2026") is matched as text, not as an amount.
+The "exact" column says whether the backend answered from stored fields (SS-3) instead of the model.
+
+Synthetic set (made-up payslips and invoices, safe to share; see backend/tests/fixtures/synthetic_docs.py):
+    cd backend; uv run python -m tests.fixtures.synthetic_docs %LOCALAPPDATA%\\SmartSpaceEval\\synthetic
+    scripts\\dev_backend.ps1 -DataDir %LOCALAPPDATA%\\SmartSpaceEval\\synthetic-data -Port 8800
+    python scripts/eval_numbers.py --port 8800 --cases scripts/eval/synthetic.example.json \\
+        --setup %LOCALAPPDATA%\\SmartSpaceEval\\synthetic
 """
 
 from __future__ import annotations
@@ -41,6 +52,7 @@ from typing import Any, Iterator
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXAMPLE_FILE = REPO_ROOT / "scripts" / "eval" / "payslips.example.json"
+EVAL_DIR = REPO_ROOT / "scripts" / "eval"
 
 
 def private_dir() -> Path:
@@ -119,24 +131,48 @@ class Result:
     cited: list[str] = field(default_factory=list)
     took_ms: int | None = None
     error: str | None = None
+    exact_answer: bool | None = None  # answered from stored fields (SS-3), not by the model
+    not_found_case: bool = False
+
+
+def is_text_value(expected: str) -> bool:
+    """'INV-77381', '12.03.2026', '5 May 2026' are matched as text; '2.345,67' or '950' as an amount."""
+    return bool(re.search(r"[^\W\d_]", expected)) or re.fullmatch(r"\d{1,2}\.\d{1,2}\.\d{4}", expected) is not None
+
+
+def text_in(expected: str, text: str) -> bool:
+    norm = lambda s: " ".join((s or "").lower().split())  # noqa: E731
+    return norm(expected) in norm(text)
 
 
 def judge(case: dict, answer: str, citations: list[dict], exact: bool) -> Result:
+    if case.get("not_found"):
+        r = Result(id=str(case.get("id", "")), q=case["q"], expect=[], answer=answer, not_found_case=True,
+                   cited=[c.get("rel_path") or c.get("name") or "?" for c in citations])
+        named = amounts_in(answer)
+        r.amount_ok = bool(_REFUSAL.search(answer)) or not named
+        r.verdict = "correct" if r.amount_ok else "wrong"
+        return r
     expect = case["expect"] if isinstance(case["expect"], list) else [case["expect"]]
     r = Result(id=str(case.get("id", "")), q=case["q"], expect=expect, answer=answer,
                cited=[c.get("rel_path") or c.get("name") or "?" for c in citations])
     found = amounts_in(answer)
+    amounts = [e for e in expect if not is_text_value(e)]
+    texts = [e for e in expect if is_text_value(e)]
     if exact:
-        r.amount_ok = any(exact_in(e, answer) for e in expect)
+        r.amount_ok = any(exact_in(e, answer) for e in amounts)
         r.reject_hit = [x for x in case.get("reject", []) if exact_in(x, answer)]
     else:
-        r.amount_ok = any(canon(e) in found for e in expect)
+        r.amount_ok = any(canon(e) in found for e in amounts)
         r.reject_hit = [x for x in case.get("reject", []) if canon(x) in found]
+    r.amount_ok = r.amount_ok or any(text_in(t, answer) for t in texts)
     r.source_ok = source_ok(case.get("source"), citations)
-    if not r.amount_ok and (_REFUSAL.search(answer) or not found):
+    if not r.amount_ok and (_REFUSAL.search(answer) or (not found and not texts)):
         r.verdict = "not found"
     elif r.amount_ok and not r.reject_hit and r.source_ok is not False:
         r.verdict = "correct"
+    elif not r.amount_ok and texts and not found:
+        r.verdict = "not found"
     else:
         r.verdict = "wrong"
     return r
@@ -205,7 +241,7 @@ def wait_llm_ready(be: Backend, timeout: float) -> dict:
 
 def ask(be: Backend, case: dict, exact: bool, keep: bool) -> tuple[Result, str | None]:
     session = be.call("POST", "/chat/sessions", {"title": f"eval {case.get('id', '')}".strip()})
-    answer, citations, model, took, err = "", [], None, None, None
+    answer, citations, model, took, err, exact_answer = "", [], None, None, None, None
     try:
         body: dict[str, Any] = {"content": case["q"]}
         if case.get("filters"):
@@ -221,6 +257,7 @@ def ask(be: Backend, case: dict, exact: bool, keep: bool) -> tuple[Result, str |
                 err = f"{data.get('code')}: {data.get('message')}"
             elif ev == "done":
                 took = data.get("took_ms")
+                exact_answer = data.get("exact")
     except Exception as e:  # network / HTTP error: record it and move on to the next question
         err = http_error(e)
     finally:
@@ -231,6 +268,7 @@ def ask(be: Backend, case: dict, exact: bool, keep: bool) -> tuple[Result, str |
                 pass
     r = judge(case, answer, citations, exact)
     r.took_ms = took
+    r.exact_answer = exact_answer
     if err:
         r.verdict, r.error = "error", err
     return r, model
@@ -252,15 +290,15 @@ def _cut(s: str, n: int) -> str:
 
 def print_table(results: list[Result], verbose: bool) -> None:
     w_id = max([len("id")] + [len(r.id) for r in results])
-    print(f"{'#':>3}  {'id':<{w_id}}  {'result':<9}  {'amount':<6}  {'source':<6}  {'time s':>6}  question")
-    print("-" * (52 + w_id))
+    print(f"{'#':>3}  {'id':<{w_id}}  {'result':<9}  {'amount':<6}  {'source':<6}  {'exact':<5}  {'time s':>6}  question")
+    print("-" * (59 + w_id))
     for i, r in enumerate(results, 1):
         t = f"{r.took_ms / 1000:.1f}" if r.took_ms is not None else "-"
         print(f"{i:>3}  {r.id:<{w_id}}  {MARK[r.verdict]:<9}  {_yn(r.amount_ok):<6}  {_yn(r.source_ok):<6}  "
-              f"{t:>6}  {_cut(r.q, 60)}")
+              f"{_yn(r.exact_answer):<5}  {t:>6}  {_cut(r.q, 60)}")
         if verbose or r.verdict != "correct":
             detail = r.error or _cut(r.answer, 140)
-            print(f"{'':>5}expected {' | '.join(r.expect)}"
+            print(f"{'':>5}expected {' | '.join(r.expect) if r.expect else 'not found'}"
                   + (f"  (also named reject {', '.join(r.reject_hit)})" if r.reject_hit else "")
                   + (f"  cited {', '.join(r.cited)}" if r.cited else "  cited nothing"))
             print(f"{'':>5}> {detail}")
@@ -274,6 +312,8 @@ def summarize(results: list[Result], model: str | None, llm: dict) -> dict:
         "model": model, "device": llm.get("device"), "backend": llm.get("backend"), "ctx": llm.get("ctx"),
         "n": n, "correct": count["correct"], "wrong": count["wrong"], "not_found": count["not found"],
         "errors": count["error"], "source_ok": sum(r.source_ok is True for r in results),
+        "exact": sum(r.exact_answer is True for r in results),
+        "exact_correct": sum(r.exact_answer is True and r.verdict == "correct" for r in results),
         "median_s": round(statistics.median(times) / 1000, 2) if times else None,
     }
 
@@ -284,6 +324,8 @@ def print_summary(s: dict) -> None:
     print(f"Score:   {s['correct']}/{s['n']} correct   {s['wrong']} wrong   {s['not_found']} not found   "
           f"{s['errors']} errors")
     print(f"Source:  {s['source_ok']}/{s['n']} cited the expected file")
+    if s.get("exact"):
+        print(f"Exact:   {s['exact']}/{s['n']} answered from stored fields, {s['exact_correct']} of them correct")
     print(f"Median:  {s['median_s']} s per answer" if s["median_s"] is not None else "Median:  -")
 
 
@@ -311,13 +353,45 @@ def guard_private(path: Path) -> None:
         path.resolve().relative_to(REPO_ROOT)
     except ValueError:
         return
-    if path.resolve() == EXAMPLE_FILE:
-        return
+    if path.resolve() == EXAMPLE_FILE or (path.resolve().parent == EVAL_DIR and path.name.endswith(".example.json")):
+        return  # committed example / synthetic sets: made-up values only
     ignored = subprocess.run(["git", "-C", str(REPO_ROOT), "check-ignore", "-q", str(path.resolve())],
                              capture_output=True).returncode == 0
     if not ignored:
         raise SystemExit(f"Refusing to use {path}: it is inside the repository and not git-ignored. "
                          f"Keep private eval data in {private_dir()}.")
+
+
+def setup_workspace(be: Backend, folder: Path, replace: bool, timeout: float) -> None:
+    """Point the backend at `folder` (e.g. the synthetic set) and wait until it is indexed and summarised."""
+    folder = folder.resolve()
+    if not folder.is_dir():
+        raise SystemExit(f"--setup: no folder at {folder}")
+    ws = be.call("GET", "/workspace") or {}
+    current = ws.get("root_path")
+    if current and Path(current).resolve() != folder:
+        if not replace:
+            raise SystemExit(f"--setup: this backend's workspace is {current}. Switching drops its index; run the "
+                             f"synthetic eval on its own data folder (dev_backend.ps1 -DataDir ...) or pass "
+                             f"--replace-workspace.")
+        be.call("PUT", "/workspace", {"root_path": str(folder), "replace": True})
+    elif not current:
+        be.call("PUT", "/workspace", {"root_path": str(folder)})
+    try:
+        be.call("POST", "/index/start")
+    except urllib.error.HTTPError:
+        pass  # already running
+    deadline = time.monotonic() + max(timeout, 900)
+    while True:
+        st = be.call("GET", "/index/status")
+        busy = st.get("pending", 0) + st.get("processing", 0) + st.get("summaries_pending", 0)
+        if st.get("state") == "idle" and busy == 0:
+            break
+        if time.monotonic() > deadline:
+            raise SystemExit(f"--setup: indexing did not finish in time ({st})")
+        print(f"  indexing: {st.get('indexed', 0)} indexed, {busy} to go", file=sys.stderr, flush=True)
+        time.sleep(3)
+    print(f"Workspace {folder}: {st.get('indexed', 0)} files indexed.", file=sys.stderr)
 
 
 def load_cases(path: Path, only: set[str] | None) -> list[dict]:
@@ -327,8 +401,8 @@ def load_cases(path: Path, only: set[str] | None) -> list[dict]:
     guard_private(path)
     cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
     for i, c in enumerate(cases, 1):
-        if "q" not in c or "expect" not in c:
-            raise SystemExit(f"Case {i} in {path} needs 'q' and 'expect'.")
+        if "q" not in c or ("expect" not in c and not c.get("not_found")):
+            raise SystemExit(f"Case {i} in {path} needs 'q' and 'expect' (or \"not_found\": true).")
         c.setdefault("id", f"q{i:02d}")
     if only:
         cases = [c for c in cases if c["id"] in only]
@@ -351,6 +425,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, help="results JSON path (default: private eval folder)")
     ap.add_argument("--compare", type=Path, help="earlier results JSON to diff against")
     ap.add_argument("-v", "--verbose", action="store_true", help="print every answer, not just the misses")
+    ap.add_argument("--setup", type=Path, help="index this folder first (e.g. the synthetic set) and wait for it")
+    ap.add_argument("--replace-workspace", action="store_true",
+                    help="with --setup: allow replacing the backend's current workspace (drops its index)")
     args = ap.parse_args(argv)
 
     cases = load_cases(args.cases, set(args.only.split(",")) if args.only else None)
@@ -363,6 +440,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"Backend not reachable at {be.base}: {http_error(e)}")
     if not health.get("ready"):
         raise SystemExit("Backend is up but not ready yet; try again in a few seconds.")
+    if args.setup:
+        setup_workspace(be, args.setup, args.replace_workspace, args.timeout)
     llm = wait_llm_ready(be, args.timeout)
 
     print(f"{len(cases)} questions from {args.cases} -> {be.base}  (match: {'exact string' if args.exact else 'value'})\n")
