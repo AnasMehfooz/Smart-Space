@@ -13,12 +13,15 @@ import ipaddress
 import json
 import mimetypes
 import re
+import zlib
 from email.utils import formatdate
 from typing import TYPE_CHECKING, Any
 
 import uvicorn
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
+
+from starlette.concurrency import run_in_threadpool
 
 from app.config import app_dir
 from app.errors import AppError, install_error_handlers
@@ -28,6 +31,7 @@ if TYPE_CHECKING:
 
 COOKIE = "ss_peer"
 JSON_LIMIT = 256 * 1024
+CHUNK_LIMIT = 4 * 1024 * 1024 + 64 * 1024   # a 4 MB chunk + a little
 PAGE_DIR = "share_page"
 PAGE_CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
             "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
@@ -231,11 +235,42 @@ def create_share_app(svc: "ShareService") -> FastAPI:
             raise AppError("NOT_ALLOWED_YET", "Unlock this link first")
         return svc.device_state(sess, peer)
 
+    # ---- receive: offer, then chunked uploads with resume ---------------------------------------------
+    @app.post("/s/{slug}/offer")
+    async def offer(slug: str, request: Request):
+        sess = svc.by_slug(slug)
+        peer = require_peer(sess, request)
+        body = await read_json(request)
+        o = await run_in_threadpool(svc.make_offer, sess, peer, body.get("files"))
+        return {"offer_id": o.id, "status": o.status}
+
+    @app.put("/s/{slug}/uploads/{upload_id}")
+    async def put_chunk(slug: str, upload_id: str, request: Request, offset: int = Query(ge=0)):
+        sess = svc.by_slug(slug)
+        peer = require_peer(sess, request, allowed=True)
+        up = svc.upload_for(sess, peer, upload_id)
+        data = await read_body(request, CHUNK_LIMIT)
+        crc = request.headers.get("x-chunk-crc32")
+        if crc is not None:
+            try:
+                ok = int(crc, 16) == zlib.crc32(data)
+            except ValueError:
+                ok = False
+            if not ok:
+                raise AppError("VALIDATION_ERROR", "This part of the file arrived damaged; send it again",
+                               details={"received": up.received})
+        return await run_in_threadpool(svc.write_chunk, sess, peer, up, offset, data)
+
+    @app.get("/s/{slug}/uploads/{upload_id}")
+    def upload_status(slug: str, upload_id: str, request: Request):
+        sess = svc.by_slug(slug)
+        peer = require_peer(sess, request, allowed=True)
+        up = svc.upload_for(sess, peer, upload_id)
+        return {"received": up.received, "size_bytes": up.size, "status": up.status}
+
     # ---- send: downloads with resume (Range, ETag, Last-Modified) ---------------------------------------
     @app.api_route("/s/{slug}/files/{index}", methods=["GET", "HEAD"])
     async def download(slug: str, index: int, request: Request):
-        from starlette.concurrency import run_in_threadpool
-
         sess = svc.by_slug(slug)
         peer = require_peer(sess, request, allowed=True)
         if sess.direction != "send":

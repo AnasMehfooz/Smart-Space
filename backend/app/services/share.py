@@ -9,12 +9,16 @@ Never log codes, keys, cookies, tokens, file names or file contents: log the ses
 
 from __future__ import annotations
 
+import errno
 import hmac
 import os
+import re
 import secrets
+import shutil
 import socket
 import threading
 import time
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -44,6 +48,11 @@ LAN_SLUG_LEN = 4
 RECEIVED_DIR = "Received"
 SWEEP_INTERVAL_S = 2.0
 DOWNLOAD_CHUNK = 256 * 1024
+UPLOAD_CHUNK_MAX = 4 * 1024 * 1024       # the page sends 4 MB chunks
+DISK_RESERVE = 1024 ** 3                 # an offer must leave 1 GB free
+MAX_FILES_PER_OFFER = 500
+MAX_FILE_BYTES = 1 << 40
+MAX_OFFERS_PER_PEER = 100
 
 OPEN = ("waiting", "connected", "locked")
 
@@ -92,6 +101,37 @@ def lan_addresses() -> tuple[list[str], str | None]:
     except OSError:
         pass
     return out, preferred or (out[0] if out else None)
+
+
+# ---- safe names for received files (the name comes from another device; Part B uses the same rules) ------------
+_UNSAFE_CHARS = re.compile(r'[<>:"|?*]')
+_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+MAX_NAME_CHARS = 200
+WIN_MAX_PATH = 250   # a little below MAX_PATH (260)
+
+
+def safe_name(raw: str) -> str:
+    """A file name that is safe to create in Received/: only the last path part; no control or invisible format
+    characters (bidi overrides), no <>:"|?*; no trailing dots/spaces; never "", "." or ".." (-> "file"); Windows
+    reserved names (CON, COM1.txt...) get a "_" in front; at most 200 characters, keeping the extension."""
+    name = re.split(r"[\\/]", str(raw))[-1]
+    name = "".join(ch for ch in name if unicodedata.category(ch) not in ("Cc", "Cf", "Zl", "Zp"))
+    name = _UNSAFE_CHARS.sub("", name).strip().rstrip(". ")
+    if name in ("", ".", ".."):
+        name = "file"
+    if name.split(".", 1)[0].rstrip(" ").upper() in _RESERVED:
+        name = "_" + name
+    return fit_name(name, MAX_NAME_CHARS)
+
+
+def fit_name(name: str, max_chars: int) -> str:
+    """Shorten a name to max_chars, keeping its extension (if it has a sensible one)."""
+    if len(name) <= max_chars:
+        return name or "file"
+    stem, ext = os.path.splitext(name)
+    if not ext or len(ext) > 20 or len(ext) >= max_chars:
+        stem, ext = name, ""
+    return (stem[: max(1, max_chars - len(ext))].rstrip(". ") or "file") + ext
 
 
 def _iso(ts: float) -> str:
@@ -650,6 +690,180 @@ class ShareService:
         if pos >= sf.size:
             self.progress(sess, t, pos, force=True)
             self.finish_transfer(sess, t, "done")
+
+    # ---- receive: offers, chunked uploads, finish -------------------------------------------------------
+    def disk_free(self, path: Path) -> int:
+        return shutil.disk_usage(path).free
+
+    def make_offer(self, sess: ShareSession, peer: Peer, files: Any) -> Offer:
+        """POST /s/{slug}/offer: the device wants to send these files; the PC user is asked to accept."""
+        if sess.direction != "receive":
+            raise AppError("NOT_FOUND", "Not found")
+        if not isinstance(files, list) or not 1 <= len(files) <= MAX_FILES_PER_OFFER:
+            raise AppError("VALIDATION_ERROR", f"Send 1 to {MAX_FILES_PER_OFFER} files at a time")
+        clean: list[dict[str, Any]] = []
+        for f in files:
+            name, size, lm = (f.get("name"), f.get("size_bytes"), f.get("last_modified")) if isinstance(f, dict) \
+                else (None, None, None)
+            if (not isinstance(name, str) or not 0 < len(name) <= 1024 or isinstance(size, bool)
+                    or not isinstance(size, int) or not 0 <= size <= MAX_FILE_BYTES
+                    or (lm is not None and (isinstance(lm, bool) or not isinstance(lm, (int, float))))):
+                raise AppError("VALIDATION_ERROR", "Each file needs a name, size_bytes and optionally last_modified")
+            clean.append({"name": safe_name(name), "size": size,
+                          "last_modified_ms": int(lm) if lm is not None and 0 < lm < 4102444800000 else None})
+        total = sum(f["size"] for f in clean)
+        root = self.ctx.workspace.require_root()
+        for d in {str(root), str(self.part_dir)}:
+            free = self.disk_free(Path(d))
+            if free < total + DISK_RESERVE:
+                raise AppError("DISK_FULL", "Not enough space on the PC for these files",
+                               details={"needed_bytes": total + DISK_RESERVE, "free_bytes": free})
+        with self._lock:
+            if not sess.is_open:
+                raise AppError("NOT_FOUND", "Not found")
+            mine = [o for o in sess.offers.values() if o.peer_id == peer.id]
+            if len(mine) >= MAX_OFFERS_PER_PEER:
+                raise AppError("VALIDATION_ERROR", "Too many offers")
+            for o in mine:  # a new offer replaces one the PC hasn't answered yet
+                if o.status == "waiting_approval":
+                    o.status = "denied"
+            offer = Offer(uuid.uuid4().hex, peer.id, clean, total)
+            sess.offers[offer.id] = offer
+            sess.last_activity = time.time()
+        self.emit(sess, "offer", peer_id=peer.id, offer_id=offer.id, total_bytes=total,
+                  files=[{"name": f["name"], "size_bytes": f["size"]} for f in clean])
+        log.info("share_offer", session_id=sess.id, files=len(clean), total_bytes=total)
+        return offer
+
+    def upload_for(self, sess: ShareSession, peer: Peer, upload_id: str) -> Upload:
+        with self._lock:
+            up = sess.uploads.get(upload_id)
+        if up is None or up.peer_id != peer.id or up.status in ("cancelled", "failed"):
+            raise AppError("NOT_FOUND", "Unknown upload")
+        return up
+
+    def write_chunk(self, sess: ShareSession, peer: Peer, up: Upload, offset: int, data: bytes) -> dict[str, Any]:
+        """PUT /uploads/{id}?offset=N: append a chunk at exactly the bytes received so far (runs in a worker
+        thread). The last chunk finishes the file."""
+        with up.lock:
+            if not sess.is_open or up.status in ("cancelled", "failed"):
+                raise AppError("NOT_FOUND", "Unknown upload")
+            if up.status == "done":
+                return {"received": up.received, "size_bytes": up.size, "status": up.status}
+            if offset != up.received:
+                raise AppError("UPLOAD_OFFSET_MISMATCH", "Continue from the bytes the PC already has",
+                               details={"received": up.received})
+            if offset + len(data) > up.size:
+                raise AppError("VALIDATION_ERROR", "More bytes than the file's size", details={"received": up.received})
+            if not data and up.size:
+                return {"received": up.received, "size_bytes": up.size, "status": up.status}
+            t = sess.transfers.get(f"recv:{up.id}")
+            if t is None:
+                t = self.start_transfer(sess, f"recv:{up.id}", peer, up.name, up.size)
+                up.transfer_id = t.id
+                up.status = "uploading"
+            try:
+                with open(up.part_path, "r+b" if up.part_path.exists() else "w+b") as f:
+                    f.seek(offset)
+                    f.write(data)
+                    f.truncate(offset + len(data))
+                    if offset + len(data) == up.size:
+                        f.flush()
+                        os.fsync(f.fileno())
+            except OSError as e:
+                if e.errno == errno.ENOSPC:
+                    raise AppError("DISK_FULL", "The PC's disk is full") from None
+                log.warning("share_chunk_write_failed", session_id=sess.id, error=e.__class__.__name__)
+                raise AppError("INTERNAL_ERROR", "Couldn't save this part of the file") from None
+            up.received = offset + len(data)
+            self.progress(sess, t, up.received)
+            if up.received == up.size:
+                self._finish_upload(sess, up, t)
+            return {"received": up.received, "size_bytes": up.size, "status": up.status}
+
+    def received_dir(self) -> Path:
+        """<workspace root>/Received, created if needed, and really inside the root (not a link elsewhere)."""
+        root = self.ctx.workspace.require_root().resolve()
+        d = root / RECEIVED_DIR
+        d.mkdir(exist_ok=True)
+        rd = d.resolve()
+        if not rd.is_relative_to(root) or not rd.is_dir() or is_within(rd, self.ctx.cfg.data_dir):
+            raise AppError("INTERNAL_ERROR", "The Received folder isn't usable")
+        return rd
+
+    def _reserve(self, folder: Path, name: str) -> Path:
+        """name, else "name (1).ext", "name (2).ext"... created empty with O_EXCL, so nothing is ever overwritten."""
+        if os.name == "nt":  # stay below MAX_PATH (260) even in a deep workspace folder; " (9999)" may be added
+            name = fit_name(name, max(16, WIN_MAX_PATH - len(str(folder)) - 1 - 7))
+        stem, ext = os.path.splitext(name)
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+        for i in range(10000):
+            cand = folder / (name if i == 0 else f"{stem} ({i}){ext}")
+            if not cand.resolve().is_relative_to(folder):
+                raise AppError("INTERNAL_ERROR", "Unsafe file name")
+            try:
+                os.close(os.open(cand, flags, 0o644))
+                return cand
+            except FileExistsError:
+                continue
+        raise AppError("INTERNAL_ERROR", "Too many files with this name")
+
+    def _finish_upload(self, sess: ShareSession, up: Upload, t: Transfer) -> None:
+        """All bytes are there (shared with Part B): move the .part into Received/ under a safe, unused name, set
+        the sender's mtime, write the history and let the watcher index it. Called with up.lock held."""
+        from app.services.paths import rel_of
+        from app.services.purge import safe_unlink
+
+        target: Path | None = None
+        try:
+            folder = self.received_dir()
+            target = self._reserve(folder, up.name)
+            try:
+                os.replace(up.part_path, target)  # same drive: atomic, replaces only our empty placeholder
+            except OSError:
+                shutil.copyfile(up.part_path, target)  # the data folder is on another drive
+                safe_unlink(self.ctx, up.part_path)
+            if up.last_modified_ms:
+                try:
+                    ns = up.last_modified_ms * 1_000_000
+                    os.utime(target, ns=(ns, ns))
+                except (OSError, OverflowError, ValueError):
+                    pass
+        except Exception as e:
+            up.status = "failed"
+            if target is not None:
+                try:
+                    if target.exists() and target.stat().st_size == 0 and up.size:
+                        target.unlink()
+                except OSError:
+                    pass
+            try:
+                safe_unlink(self.ctx, up.part_path)
+            except (OSError, PermissionError):
+                pass
+            self.finish_transfer(sess, t, "failed", error="save_failed")
+            log.warning("share_save_failed", session_id=sess.id, error=e.__class__.__name__)
+            if isinstance(e, AppError):
+                raise
+            if isinstance(e, OSError) and e.errno == errno.ENOSPC:
+                raise AppError("DISK_FULL", "The PC's disk is full") from None
+            raise AppError("INTERNAL_ERROR", "Couldn't save the file") from None
+        rel = rel_of(self.ctx.workspace.require_root().resolve(), target)
+        up.status = "done"
+        up.saved_rel_path = rel
+        self.finish_transfer(sess, t, "done", saved_rel_path=rel)
+        self._index_later(target)
+
+    def _index_later(self, path: Path) -> None:
+        """The watcher indexes the new file like any other; if it isn't running, ask the indexer directly."""
+        try:
+            if self.ctx.watcher.running():
+                self.ctx.watcher.touch(str(path))
+            elif self.ctx.workspace.was_scanned():
+                threading.Thread(target=self.ctx.indexer.check_path, args=(path,), name="share-index",
+                                 daemon=True).start()
+        except Exception:
+            log.exception("share_index_failed")
 
     def ip_wait(self, ip: str | None) -> float:
         """Seconds this IP still has to wait after its last wrong code."""
