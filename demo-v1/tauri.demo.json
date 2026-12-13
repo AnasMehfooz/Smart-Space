@@ -1,0 +1,25 @@
+{
+    "app":  {
+                "windows":  [
+                                {
+                                    "width":  1280,
+                                    "height":  840,
+                                    "backgroundColor":  "#ffffff",
+                                    "minWidth":  900,
+                                    "label":  "main",
+                                    "visible":  true,
+                                    "minHeight":  600,
+                                    "title":  "Smart Space",
+                                    "center":  true
+                                }
+                            ]
+            },
+    "build":  {
+                  "devUrl":  "http://localhost:5173",
+                  "beforeDevCommand":  {
+                                           "script":  "npm run dev",
+                                           "cwd":  "C:\\Users\\anasm\\Desktop\\Software Engineering Project\\demo-v1",
+                                           "wait":  false
+                                       }
+              }
+}
