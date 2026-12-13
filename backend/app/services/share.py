@@ -195,6 +195,17 @@ class Upload:
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
 
+def merge_range(ranges: list[list[int]], a: int, b: int) -> list[list[int]]:
+    """[start, end) ranges with a..b added, sorted and merged."""
+    merged: list[list[int]] = []
+    for r in sorted([*ranges, [a, b]]):
+        if merged and r[0] <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], r[1])
+        else:
+            merged.append(list(r))
+    return merged
+
+
 @dataclass
 class Transfer:
     """One row of share_transfers while it runs (progress is kept here, the row is updated at the end)."""
@@ -208,7 +219,15 @@ class Transfer:
     last_bytes_at: float = field(default_factory=time.monotonic)
     last_emit: float = 0.0
     paused: bool = False
-    covered: int = 0          # downloads: bytes 0..covered-1 were sent (Range requests that continue count)
+    ranges: list[list[int]] = field(default_factory=list)  # downloads: merged [start, end) byte ranges sent
+
+    def add_range(self, a: int, b: int) -> int:
+        """Record bytes a..b-1 as sent; returns how many distinct bytes were sent so far."""
+        self.ranges = merge_range(self.ranges, a, b)
+        return sum(e - s for s, e in self.ranges)
+
+    def complete(self) -> bool:
+        return self.ranges == [[0, self.size]]
 
 
 @dataclass
@@ -230,6 +249,7 @@ class ShareSession:
     offers: dict[str, Offer] = field(default_factory=dict)
     uploads: dict[str, Upload] = field(default_factory=dict)
     transfers: dict[str, Transfer] = field(default_factory=dict)  # key: "send:<peer>:<index>" or "recv:<upload>"
+    sent_ranges: dict[str, list[list[int]]] = field(default_factory=dict)  # slices sent with no download running
     last_activity: float = field(default_factory=time.time)
     ended_at: float | None = None
 
@@ -416,21 +436,33 @@ class ShareService:
                 self._sessions.pop(sess.id, None)
                 if self._by_slug.get(sess.slug) is sess:
                     del self._by_slug[sess.slug]
+            uploads = [u for u in sess.uploads.values() if u.status != "done"]
+        self._cancel_uploads(sess, uploads, "cancelled")  # waits for a chunk being written
+        with self._lock:  # read now: a chunk that was being written may have started a transfer meanwhile
             transfers = [t for t in sess.transfers.values() if t.status == "in_progress"]
-            uploads = [u for u in sess.uploads.values() if u.status not in ("done",)]
-        for u in uploads:  # waits for a chunk being written; a finishing upload sees the session closed
-            with u.lock:
-                if u.status != "done":
-                    u.status = "cancelled"
-                try:
-                    safe_unlink(self.ctx, u.part_path)
-                except (OSError, PermissionError):
-                    log.warning("share_part_delete_failed", session_id=sess.id)
         for t in transfers:
             self.finish_transfer(sess, t, "cancelled", error="cancelled")
         self.emit(sess, "session_closed" if status == "closed" else "session_expired",
                   **({"reason": reason} if reason else {}))
         log.info("share_session_ended", session_id=sess.id, slug=sess.slug, status=status, reason=reason)
+
+    def _cancel_uploads(self, sess: ShareSession, uploads: list[Upload], reason: str) -> None:
+        """Cancel unfinished uploads: under each upload's lock (so a chunk being written finishes first), delete
+        the .part and end its history row."""
+        from app.services.purge import safe_unlink
+
+        for u in uploads:
+            with u.lock:
+                if u.status == "done":
+                    continue
+                u.status = "cancelled"
+                try:
+                    safe_unlink(self.ctx, u.part_path)
+                except (OSError, PermissionError):
+                    log.warning("share_part_delete_failed", session_id=sess.id)
+                t = sess.transfers.get(f"recv:{u.id}")
+            if t is not None:
+                self.finish_transfer(sess, t, "cancelled", error=reason)
 
     def sweep(self, now: float | None = None) -> None:
         """Expire links nobody used in time, close idle sessions and forget old tombstones. Cheap: called on every
@@ -685,14 +717,20 @@ class ShareService:
 
     def download_transfer(self, sess: ShareSession, peer: Peer, sf: SharedFile, start: int) -> Transfer | None:
         """The history row for a download. A Range request that continues an earlier one counts into the same row;
-        a new download from byte 0 after the last one ended gets a new row. A Range that starts past what was sent
+        a new download from byte 0 after the last one ended gets a new row. A Range request with no download running
         (a tail probe, a seek) isn't counted at all."""
         key = f"send:{peer.id}:{sf.index}"
         with self._lock:
             t = sess.transfers.get(key)
         if t is not None and t.status == "in_progress":
-            return t if start <= t.covered else None
-        return self.start_transfer(sess, key, peer, sf.name, sf.size, file_id=sf.file_id) if start == 0 else None
+            return t  # every slice counts; the row is done once the slices cover the whole file
+        if start != 0:
+            return None  # remembered in sess.sent_ranges by iter_file, in case a download from byte 0 follows
+        t = self.start_transfer(sess, key, peer, sf.name, sf.size, file_id=sf.file_id)
+        with self._lock:
+            for a, b in sess.sent_ranges.pop(key, []):  # a segmented downloader may fetch the end first
+                t.add_range(a, b)
+        return t
 
     def iter_file(self, sess: ShareSession, t: Transfer | None, peer: Peer, f, sf: SharedFile, start: int, end: int):
         """The bytes start..end (inclusive) of the open file f, 256 KB at a time, counted as progress. Runs in a
@@ -703,6 +741,8 @@ class ShareService:
             pos, remaining = start, end - start + 1
             while remaining > 0:
                 if not sess.is_open or sess.files.get(sf.index) is not sf or peer.status != "allowed":
+                    if t is not None:  # closed, removed from the share, or declined: this download ends here
+                        self.finish_transfer(sess, t, "cancelled", error="cancelled")
                     return
                 try:
                     chunk = f.read(min(DOWNLOAD_CHUNK, remaining))
@@ -713,15 +753,18 @@ class ShareService:
                     return
                 if not chunk:
                     break
+                if t is not None and t.status == "in_progress":  # counted when handed out (a resume after a
+                    sent = t.add_range(pos, pos + len(chunk))     # drop starts where the device stopped)
+                    self.progress(sess, t, sent, force=t.complete())
+                    if t.complete():
+                        self.finish_transfer(sess, t, "done")
+                elif t is None:
+                    key = f"send:{peer.id}:{sf.index}"
+                    with self._lock:
+                        sess.sent_ranges[key] = merge_range(sess.sent_ranges.get(key, []), pos, pos + len(chunk))
                 yield chunk
                 pos += len(chunk)
                 remaining -= len(chunk)
-                if t is not None and t.status == "in_progress" and start <= t.covered:
-                    t.covered = max(t.covered, pos)
-                    self.progress(sess, t, t.covered)
-            if t is not None and t.status == "in_progress" and t.covered >= sf.size:
-                self.progress(sess, t, t.covered, force=True)
-                self.finish_transfer(sess, t, "done")
         finally:
             f.close()
 
@@ -860,7 +903,9 @@ class ShareService:
         from app.services.paths import rel_of
         from app.services.purge import safe_unlink
 
-        if not sess.is_open:  # the share was stopped while the last chunk was written: like any unfinished file
+        peer = sess.peers.get(up.peer_id)
+        if not sess.is_open or peer is None or peer.status != "allowed":
+            # stopped or declined while the last chunk was written: like any unfinished file
             up.status = "cancelled"
             try:
                 safe_unlink(self.ctx, up.part_path)
@@ -870,6 +915,7 @@ class ShareService:
             raise AppError("NOT_FOUND", "Not found")
         target: Path | None = None
         tmp: Path | None = None
+        part_left = False
         try:
             folder = self.received_dir()
             target = self._reserve(folder, up.name)
@@ -882,7 +928,7 @@ class ShareService:
                 shutil.copyfile(up.part_path, tmp)
                 os.replace(tmp, target)
                 tmp = None
-                safe_unlink(self.ctx, up.part_path)
+                part_left = True  # the file is saved; the .part is removed below, best effort
             if up.last_modified_ms:
                 try:
                     ns = up.last_modified_ms * 1_000_000
@@ -908,6 +954,11 @@ class ShareService:
             if isinstance(e, OSError) and e.errno == errno.ENOSPC:
                 raise AppError("DISK_FULL", "The PC's disk is full") from None
             raise AppError("INTERNAL_ERROR", "Couldn't save the file") from None
+        if part_left:
+            try:
+                safe_unlink(self.ctx, up.part_path)
+            except (OSError, PermissionError):
+                log.warning("share_part_delete_failed", session_id=sess.id)
         rel = rel_of(self.ctx.workspace.require_root().resolve(), target)
         up.status = "done"
         up.saved_rel_path = rel
@@ -992,10 +1043,14 @@ class ShareService:
             if peer.status != "allowed" or offer is None:  # an allowed sender's later offer: only that offer
                 peer.status = "denied"
             sess.last_activity = time.time()
-            running = [t for t in sess.transfers.values()
-                       if t.peer_id == peer.id and t.status == "in_progress"] if peer.status == "denied" else []
-        for t in running:  # its downloads stop now (iter_file also checks the peer between chunks)
+            denied = peer.status == "denied"
+            downloads = [t for t in sess.transfers.values() if denied and t.peer_id == peer.id
+                         and t.direction == "send" and t.status == "in_progress"]
+            uploads = [u for u in sess.uploads.values() if denied and u.peer_id == peer.id
+                       and u.status in ("waiting", "uploading")]
+        for t in downloads:  # its downloads stop now (iter_file also checks the peer between chunks)
             self.finish_transfer(sess, t, "cancelled", error="denied")
+        self._cancel_uploads(sess, uploads, "denied")
         log.info("share_peer_denied", session_id=sess.id)
 
     def _accept_offer(self, sess: ShareSession, offer: Offer) -> None:

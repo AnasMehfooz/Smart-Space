@@ -221,7 +221,63 @@ def test_tail_probes_dont_mark_a_download_done(dl):
     d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=-100"})
     rows = history(ctx)
     assert len(rows) == 1 and rows[0]["status"] == "in_progress"
-    assert ctx.share.get(s["id"]).transfers[f"send:{pid}:0"].bytes_done == 1000
+    assert ctx.share.get(s["id"]).transfers[f"send:{pid}:0"].bytes_done == 1100  # two slices, not the whole file
     d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=1000-"})
+    rows = history(ctx)
+    assert len(rows) == 1 and rows[0]["status"] == "done" and rows[0]["bytes_done"] == len(DATA)
+
+
+def test_resume_after_a_drop_mid_chunk_is_counted(dl):
+    """The device got 2 chunks, the connection dropped, the browser resumes where its file ends."""
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    sess = ctx.share.get(s["id"])
+    peer, sf = sess.peers[pid], sess.files[0]
+    gen = ctx.share.iter_file(sess, ctx.share.download_transfer(sess, peer, sf, 0), peer,
+                              ctx.share.open_shared(sess, sf, root / "Report.pdf"), sf, 0, sf.size - 1)
+    got = next(gen) + next(gen)
+    gen.close()  # the phone's Wi-Fi went off
+    r = d.get(f"/s/{slug}/files/0", headers={"Range": f"bytes={len(got)}-"})
+    assert got + r.content == DATA
+    rows = history(ctx)
+    assert len(rows) == 1 and rows[0]["status"] == "done" and rows[0]["bytes_done"] == len(DATA)
+
+
+def test_segmented_download_out_of_order_is_done(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    a = d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=0-99"}).content
+    c2 = d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=512000-"}).content
+    b = d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=100-511999"}).content
+    assert a + b + c2 == DATA
+    rows = history(ctx)
+    assert len(rows) == 1 and rows[0]["status"] == "done"
+
+
+def test_removing_a_file_from_the_share_ends_its_download(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    sess = ctx.share.get(s["id"])
+    peer, sf = sess.peers[pid], sess.files[0]
+    gen = ctx.share.iter_file(sess, ctx.share.download_transfer(sess, peer, sf, 0), peer,
+                              ctx.share.open_shared(sess, sf, root / "Report.pdf"), sf, 0, sf.size - 1)
+    next(gen)
+    c.delete(f"/api/v1/share/sessions/{s['id']}/files/{ids['Report.pdf']}")
+    assert list(gen) == []
+    assert history(ctx)[0]["status"] == "cancelled"
+
+
+def test_segmented_download_second_half_first(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    half = len(DATA) // 2
+    r2 = d.get(f"/s/{slug}/files/0", headers={"Range": f"bytes={half}-"})
+    assert history(ctx) == []  # alone it could be a probe
+    r1 = d.get(f"/s/{slug}/files/0", headers={"Range": f"bytes=0-{half - 1}"})
+    assert r1.content + r2.content == DATA
     rows = history(ctx)
     assert len(rows) == 1 and rows[0]["status"] == "done" and rows[0]["bytes_done"] == len(DATA)

@@ -2,6 +2,7 @@
 Received/ folder, disk check, .part cleanup."""
 
 import os
+import time
 import zlib
 
 import pytest
@@ -353,3 +354,68 @@ def test_share_closed_while_the_last_chunk_is_saved(rx):
             ctx.share._finish_upload(sess, up, t)
     assert up.status == "cancelled" and not up.part_path.exists()
     assert not (root / "Received" / "x.bin").exists() and t.status == "cancelled"
+
+
+def test_deny_while_the_last_chunk_is_saved(rx, monkeypatch):
+    """Declining an allowed sender mid-save: the file isn't kept and history says cancelled, consistently."""
+    c, ctx, root, events, device, offer_and_accept = rx
+    s, slug, d, pid = device()
+    uid = offer_and_accept(s, slug, d, pid, [{"name": "a.bin", "size_bytes": 3}])[0]["upload_id"]
+    import threading
+
+    real = ctx.share._finish_upload
+    clicks = []
+
+    def finish(sess, up, t):
+        # the PC clicks Deny right now, from another thread; it waits for this upload's lock
+        th = threading.Thread(target=ctx.share.deny, args=(s["id"], pid))
+        th.start()
+        clicks.append(th)
+        deadline = time.time() + 5
+        while sess.peers[pid].status != "denied" and time.time() < deadline:
+            time.sleep(0.01)
+        return real(sess, up, t)
+
+    monkeypatch.setattr(ctx.share, "_finish_upload", finish)
+    assert put(d, slug, uid, 0, b"abc").status_code == 404
+    clicks[0].join(5)
+    assert not clicks[0].is_alive()
+    assert not (root / "Received" / "a.bin").exists()
+    row = history(ctx)[0]
+    assert row["status"] == "cancelled" and row["saved_rel_path"] is None
+
+
+def test_denying_a_sender_cancels_its_unfinished_uploads(rx):
+    c, ctx, root, events, device, offer_and_accept = rx
+    s, slug, d, pid = device()
+    uid = offer_and_accept(s, slug, d, pid, [{"name": "half.bin", "size_bytes": 10}])[0]["upload_id"]
+    put(d, slug, uid, 0, b"12345")
+    part = ctx.share.part_dir / f"{uid}.part"
+    assert part.exists()
+    assert c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/deny").status_code == 204
+    assert not part.exists() and history(ctx)[0]["status"] == "cancelled"
+    assert put(d, slug, uid, 5, b"67890").status_code == 403
+
+
+def test_cross_drive_save_survives_a_locked_part_file(rx, monkeypatch):
+    """The file is saved; the .part can't be deleted right away (antivirus): keep the saved file."""
+    c, ctx, root, events, device, offer_and_accept = rx
+    s, slug, d, pid = device()
+    uid = offer_and_accept(s, slug, d, pid, [{"name": "big.bin", "size_bytes": 10}])[0]["upload_id"]
+    real_replace = share_mod.os.replace
+
+    def replace(src, dst):
+        if str(src).endswith(".part"):
+            raise OSError(18, "cross-device link")
+        return real_replace(src, dst)
+
+    import app.services.purge as purge_mod
+
+    def locked(ctx_, path):
+        raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(share_mod.os, "replace", replace)
+    monkeypatch.setattr(purge_mod, "safe_unlink", locked)
+    assert put(d, slug, uid, 0, b"0123456789").json()["status"] == "done"
+    assert (root / "Received" / "big.bin").read_bytes() == b"0123456789"
+    assert history(ctx)[0]["status"] == "done"
