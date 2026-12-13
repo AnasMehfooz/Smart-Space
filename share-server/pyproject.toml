@@ -1,0 +1,21 @@
+[project]
+name = "smartspace-share-server"
+version = "0.1.0"
+description = "Smart Space connection server: introduces the PC and the other device for Share Anywhere (rooms, signaling relay, TURN credentials, the share page). Never sees keys, codes, file names or file contents."
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "websockets>=12",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "httpx>=0.27",
+    "pytest-timeout>=2",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
