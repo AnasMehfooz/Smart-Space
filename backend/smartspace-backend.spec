@@ -14,6 +14,7 @@ for pkg in ("lancedb", "lance", "pyarrow", "onnxruntime", "rapidocr_onnxruntime"
 
 datas += [
     ("app/prompts", "app/prompts"),
+    ("app/share_page", "app/share_page"),
     ("app/db/migrations", "app/db/migrations"),
     ("app/models_catalog.json", "app"),
     ("app/download_allowlist.json", "app"),

@@ -1,6 +1,7 @@
 """LAN share server (BE-70 M3): unlocking with code or QR key, lock after 5, expiry, cookies, 404s, the server's
 lifecycle (only listening while a share is open)."""
 
+import re
 import time
 
 import httpx
@@ -219,3 +220,25 @@ def test_server_stops_when_the_last_session_expires(srv):
 ])
 def test_device_label(ua, label):
     assert device_label(ua) == label
+
+
+def test_page_works_under_its_csp():
+    """The CSP is script-src/style-src 'self': no inline scripts, styles, handlers or remote URLs in the page."""
+    from app.config import app_dir
+
+    page = app_dir() / "share_page"
+    html = (page / "index.html").read_text(encoding="utf-8")
+    assert re.search(r"<script(?![^>]*\bsrc=)", html) is None
+    assert "<style" not in html and " style=" not in html
+    assert re.search(r"\son[a-z]+=", html) is None
+    assert "http://" not in html and "https://" not in html
+    js = (page / "share.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in js and "eval(" not in js and "fetch(\"http" not in js
+    assert "{{SLUG}}" in html
+
+
+def test_pyinstaller_ships_the_page():
+    from app.config import app_dir
+
+    spec = (app_dir().parent / "smartspace-backend.spec").read_text(encoding="utf-8")
+    assert '("app/share_page", "app/share_page")' in spec
