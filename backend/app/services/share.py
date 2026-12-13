@@ -776,7 +776,7 @@ class ShareService:
                 log.warning("share_chunk_write_failed", session_id=sess.id, error=e.__class__.__name__)
                 raise AppError("INTERNAL_ERROR", "Couldn't save this part of the file") from None
             up.received = offset + len(data)
-            self.progress(sess, t, up.received)
+            self.progress(sess, t, up.received, force=up.received == up.size)
             if up.received == up.size:
                 self._finish_upload(sess, up, t)
             return {"received": up.received, "size_bytes": up.size, "status": up.status}
