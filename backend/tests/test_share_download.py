@@ -1,0 +1,178 @@
+"""Send over the LAN (BE-70 M4): Allow before any byte, downloads with Range/ETag resume, re-checks, progress."""
+
+import os
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+from app.services import share as share_mod
+from app.share_server import content_disposition, parse_range
+from tests.conftest import auth
+from tests.share_utils import add_file_rows, names, record_events, wait_event
+
+LAN_HOST = "192.168.1.24"
+DATA = bytes(range(256)) * 4000  # 1,024,000 bytes
+
+
+@pytest.fixture
+def dl(config, tmp_path, monkeypatch):
+    monkeypatch.setattr(share_mod, "lan_addresses", lambda: ([LAN_HOST], LAN_HOST))
+    root = tmp_path / "ws"
+    root.mkdir()
+    with TestClient(create_app(config)) as c:
+        auth(c)
+        assert c.put("/api/v1/workspace", json={"root_path": str(root)}).status_code == 200
+        ctx = c.app.state.ctx
+        ctx.share.wrong_code_delay = 0
+        ids = add_file_rows(ctx, root, {"Report.pdf": DATA, "Mietvertrag_über 2024.pdf": b"%PDF", "empty.txt": b""})
+        events = record_events(ctx, monkeypatch)
+
+        def allowed_device(file_names=("Report.pdf",)):
+            s = c.post("/api/v1/share/sessions", json={"direction": "send",
+                                                       "file_ids": [ids[n] for n in file_names]}).json()
+            slug = s["url"].rsplit("/", 1)[-1]
+            d = TestClient(ctx.share.app, base_url=f"http://{LAN_HOST}:8731")
+            assert d.post(f"/s/{slug}/auth", json={"code": s["code"]}).status_code == 200
+            pid = wait_event(events, "peer_joined")["peer"]["id"]
+            return s, slug, d, pid
+
+        yield c, ctx, ids, root, events, allowed_device
+
+
+def history(ctx):
+    return [dict(r) for r in ctx.db.query("SELECT * FROM share_transfers ORDER BY id")]
+
+
+def test_no_byte_before_allow_then_full_download(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    r = d.get(f"/s/{slug}/files/0")
+    assert r.status_code == 403 and r.json()["error"]["code"] == "NOT_ALLOWED_YET"
+    assert TestClient(ctx.share.app, base_url=f"http://{LAN_HOST}:1").get(f"/s/{slug}/files/0").status_code == 403
+    assert history(ctx) == []
+    assert c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow").status_code == 204
+    r = d.get(f"/s/{slug}/files/0")
+    assert r.status_code == 200 and r.content == DATA
+    st = (root / "Report.pdf").stat()
+    assert r.headers["accept-ranges"] == "bytes" and r.headers["etag"] == f'"{st.st_size}-{st.st_mtime_ns}"'
+    assert r.headers["last-modified"].endswith("GMT") and r.headers["content-type"] == "application/pdf"
+    assert r.headers["content-disposition"] == "attachment; filename=\"Report.pdf\"; filename*=UTF-8''Report.pdf"
+    assert r.headers["content-length"] == str(len(DATA)) and r.headers["cache-control"] == "no-store"
+    rows = history(ctx)
+    assert len(rows) == 1 and rows[0]["status"] == "done" and rows[0]["bytes_done"] == len(DATA)
+    assert rows[0]["direction"] == "send" and rows[0]["file_id"] == ids["Report.pdf"] and rows[0]["finished_at"]
+    started = wait_event(events, "transfer_started")
+    assert started["file_name"] == "Report.pdf" and started["size_bytes"] == len(DATA) and started["mode"] == "lan"
+    assert wait_event(events, "transfer_done")["transfer_id"] == rows[0]["id"] == started["transfer_id"]
+    assert "transfer_progress" in names(events)
+
+
+def test_range_resume_counts_into_the_same_transfer(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    r = d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=0-999"})
+    assert r.status_code == 206 and r.content == DATA[:1000]
+    assert r.headers["content-range"] == f"bytes 0-999/{len(DATA)}"
+    assert history(ctx)[0]["status"] == "in_progress"
+    ctx.share.check_paused(stall_s=0)  # the phone's Wi-Fi went off
+    assert wait_event(events, "transfer_paused")["bytes_done"] == 1000
+    etag = r.headers["etag"]
+    r = d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=1000-", "If-Range": etag})
+    assert r.status_code == 206 and r.content == DATA[1000:]
+    assert r.headers["content-range"] == f"bytes 1000-{len(DATA) - 1}/{len(DATA)}"
+    assert r.headers["content-length"] == str(len(DATA) - 1000)
+    rows = history(ctx)
+    assert len(rows) == 1 and rows[0]["status"] == "done" and rows[0]["bytes_done"] == len(DATA)
+    # downloading it again from the start is a new transfer
+    assert d.get(f"/s/{slug}/files/0").content == DATA
+    assert len(history(ctx)) == 2
+
+
+def test_range_edge_cases(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device(("Report.pdf", "empty.txt"))
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    r = d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=-100"})
+    assert r.status_code == 206 and r.content == DATA[-100:]
+    r = d.get(f"/s/{slug}/files/0", headers={"Range": f"bytes={len(DATA)}-"})
+    assert r.status_code == 416 and r.headers["content-range"] == f"bytes */{len(DATA)}"
+    r = d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=10-20", "If-Range": '"other-version"'})
+    assert r.status_code == 200 and r.content == DATA  # stale partial copy: whole file
+    r = d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=0-1,5-6"})
+    assert r.status_code == 200 and len(r.content) == len(DATA)  # several ranges: whole file
+    head = d.head(f"/s/{slug}/files/0")
+    assert head.status_code == 200 and head.headers["content-length"] == str(len(DATA)) and head.content == b""
+    e = d.get(f"/s/{slug}/files/1")
+    assert e.status_code == 200 and e.content == b""
+    assert d.get(f"/s/{slug}/files/7").status_code == 404
+    assert d.get(f"/s/{slug}/files/abc").status_code == 422
+
+
+def test_changed_removed_or_excluded_file_is_refused(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device(("Report.pdf", "Mietvertrag_über 2024.pdf"))
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    p = root / "Report.pdf"
+    p.write_bytes(DATA + b"more")
+    r = d.get(f"/s/{slug}/files/0")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "FILE_CHANGED"
+    assert "changed on the PC" in r.json()["error"]["message"]
+    # same size, new mtime: still changed
+    p.write_bytes(DATA)
+    os.utime(p, ns=(time.time_ns(), time.time_ns() + 5_000_000_000))
+    assert d.get(f"/s/{slug}/files/0").status_code == 409
+    other = ids["Mietvertrag_über 2024.pdf"]
+    with ctx.db.write() as conn:
+        conn.execute("INSERT INTO exclusions (pattern, builtin) VALUES ('Mietvertrag*', 0)")
+    ctx.workspace._matcher = None
+    assert d.get(f"/s/{slug}/files/1").status_code == 404
+    with ctx.db.write() as conn:
+        conn.execute("DELETE FROM exclusions WHERE pattern = 'Mietvertrag*'")
+        conn.execute("DELETE FROM files WHERE id = ?", (other,))
+    ctx.workspace._matcher = None
+    assert d.get(f"/s/{slug}/files/1").status_code == 404
+    assert history(ctx) == []  # nothing was sent
+
+
+def test_removed_from_share_and_closed_session(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device(("Report.pdf", "Mietvertrag_über 2024.pdf"))
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    c.delete(f"/api/v1/share/sessions/{s['id']}/files/{ids['Report.pdf']}")
+    assert d.get(f"/s/{slug}/files/0").status_code == 404
+    st = d.get(f"/s/{slug}/state").json()
+    assert [f["index"] for f in st["files"]] == [1]
+    r = d.get(f"/s/{slug}/files/1")
+    assert r.status_code == 200 and r.content == b"%PDF"
+    assert "filename*=UTF-8''Mietvertrag_%C3%BCber%202024.pdf" in r.headers["content-disposition"]
+    assert 'filename="Mietvertrag__ber 2024.pdf"' in r.headers["content-disposition"]
+    c.delete(f"/api/v1/share/sessions/{s['id']}")
+    assert d.get(f"/s/{slug}/files/1").status_code == 404
+
+
+def test_receive_session_has_no_downloads(dl):
+    c, ctx, ids, root, events, _ = dl
+    s = c.post("/api/v1/share/sessions", json={"direction": "receive"}).json()
+    slug = s["url"].rsplit("/", 1)[-1]
+    d = TestClient(ctx.share.app, base_url=f"http://{LAN_HOST}:8731")
+    d.post(f"/s/{slug}/auth", json={"code": s["code"]})
+    pid = wait_event(events, "peer_joined")["peer"]["id"]
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    assert d.get(f"/s/{slug}/files/0").status_code == 404
+
+
+@pytest.mark.parametrize("header,size,expected", [
+    (None, 10, None), ("bytes=0-", 10, (0, 9)), ("bytes=2-4", 10, (2, 4)), ("bytes=5-100", 10, (5, 9)),
+    ("bytes=-3", 10, (7, 9)), ("bytes=-30", 10, (0, 9)), ("bytes=10-", 10, "unsatisfiable"),
+    ("bytes=-0", 10, "unsatisfiable"), ("bytes=4-2", 10, None), ("items=0-1", 10, None), ("bytes=a-b", 10, None),
+    ("bytes=0-1,3-4", 10, None), ("bytes=0-", 0, "unsatisfiable"),
+])
+def test_parse_range(header, size, expected):
+    assert parse_range(header, size) == expected
+
+
+def test_content_disposition():
+    assert content_disposition('a"b\\c;d.txt') == "attachment; filename=\"a_b_c_d.txt\"; filename*=UTF-8''a%22b%5Cc%3Bd.txt"

@@ -43,6 +43,7 @@ SLUG_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # no 0/o, 1/l/i: the link is 
 LAN_SLUG_LEN = 4
 RECEIVED_DIR = "Received"
 SWEEP_INTERVAL_S = 2.0
+DOWNLOAD_CHUNK = 256 * 1024
 
 OPEN = ("waiting", "connected", "locked")
 
@@ -601,6 +602,54 @@ class ShareService:
                                    "received": u.received, "status": u.status}
                                   for u in sess.uploads.values() if u.peer_id == peer.id]
         return out
+
+    # ---- send: downloads --------------------------------------------------------------------------------
+    def verify_shared_file(self, sf: SharedFile) -> tuple[Path, os.stat_result]:
+        """Right before a download: the file must still be in the index, not excluded, a regular file inside the
+        workspace, and unchanged since it was shared (size + mtime)."""
+        row = self.db.query_one("SELECT rel_path, status FROM files WHERE id = ?", (sf.file_id,))
+        if (row is None or row["status"] == "deleted" or row["rel_path"] != sf.rel_path
+                or self.ctx.workspace.matcher().matches(sf.rel_path)):
+            raise AppError("FILE_NOT_FOUND", "This file is no longer shared")
+        st = self.check_file(sf.rel_path)
+        if st is None:
+            raise AppError("FILE_NOT_FOUND", "This file is no longer on the PC")
+        if st.st_size != sf.size or st.st_mtime_ns != sf.mtime_ns:
+            raise AppError("FILE_CHANGED", "This file changed on the PC. Ask them to share it again.")
+        return self.resolve_file(sf.rel_path), st
+
+    def download_transfer(self, sess: ShareSession, peer: Peer, sf: SharedFile, start: int) -> Transfer:
+        """The history row for a download. A Range request that continues an earlier one counts into the same row;
+        a new download from byte 0 after the last one finished gets a new row."""
+        key = f"send:{peer.id}:{sf.index}"
+        with self._lock:
+            t = sess.transfers.get(key)
+        if t is None or (t.status != "in_progress" and start == 0):
+            t = self.start_transfer(sess, key, peer, sf.name, sf.size, file_id=sf.file_id)
+        return t
+
+    def iter_file(self, sess: ShareSession, t: Transfer, path: Path, sf: SharedFile, start: int, end: int):
+        """The bytes start..end (inclusive), 256 KB at a time, counted as progress. Runs in a worker thread
+        (Starlette iterates a sync generator in the thread pool). Stops if the share is closed."""
+        with open(path, "rb") as f:
+            st = os.fstat(f.fileno())
+            if st.st_size != sf.size or st.st_mtime_ns != sf.mtime_ns:
+                return  # changed between the check and the open: send nothing
+            f.seek(start)
+            pos, remaining = start, end - start + 1
+            while remaining > 0:
+                if not sess.is_open or sess.files.get(sf.index) is not sf:
+                    return
+                chunk = f.read(min(DOWNLOAD_CHUNK, remaining))
+                if not chunk:
+                    break
+                yield chunk
+                pos += len(chunk)
+                remaining -= len(chunk)
+                self.progress(sess, t, pos)
+        if pos >= sf.size:
+            self.progress(sess, t, pos, force=True)
+            self.finish_transfer(sess, t, "done")
 
     def ip_wait(self, ip: str | None) -> float:
         """Seconds this IP still has to wait after its last wrong code."""

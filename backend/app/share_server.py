@@ -11,12 +11,14 @@ from __future__ import annotations
 import contextlib
 import ipaddress
 import json
+import mimetypes
 import re
+from email.utils import formatdate
 from typing import TYPE_CHECKING, Any
 
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
 from app.config import app_dir
 from app.errors import AppError, install_error_handlers
@@ -229,4 +231,86 @@ def create_share_app(svc: "ShareService") -> FastAPI:
             raise AppError("NOT_ALLOWED_YET", "Unlock this link first")
         return svc.device_state(sess, peer)
 
+    # ---- send: downloads with resume (Range, ETag, Last-Modified) ---------------------------------------
+    @app.api_route("/s/{slug}/files/{index}", methods=["GET", "HEAD"])
+    async def download(slug: str, index: int, request: Request):
+        from starlette.concurrency import run_in_threadpool
+
+        sess = svc.by_slug(slug)
+        peer = require_peer(sess, request, allowed=True)
+        if sess.direction != "send":
+            raise AppError("NOT_FOUND", "Not found")
+        sf = sess.files.get(index)  # by index from the session's own list, never a path from the request
+        if sf is None:
+            raise AppError("FILE_NOT_FOUND", "This file is no longer shared")
+        path, st = await run_in_threadpool(svc.verify_shared_file, sf)
+        size = st.st_size
+        etag = f'"{size}-{st.st_mtime_ns}"'
+        last_modified = formatdate(st.st_mtime, usegmt=True)
+        headers = {
+            "accept-ranges": "bytes", "etag": etag, "last-modified": last_modified,
+            "content-type": mimetypes.guess_type(sf.name)[0] or "application/octet-stream",
+            "content-disposition": content_disposition(sf.name),
+        }
+        rng = request.headers.get("range")
+        if_range = request.headers.get("if-range")
+        if rng and if_range and if_range.strip() not in (etag, last_modified):
+            rng = None  # the client's partial copy is of another version: send the whole file
+        parsed = parse_range(rng, size)
+        if parsed == "unsatisfiable":
+            return Response(status_code=416, headers={**headers, "content-range": f"bytes */{size}"})
+        start, end = parsed if parsed else (0, size - 1)
+        status = 206 if parsed else 200
+        if parsed:
+            headers["content-range"] = f"bytes {start}-{end}/{size}"
+        length = max(0, end - start + 1)
+        headers["content-length"] = str(length)
+        if request.method == "HEAD":
+            return Response(status_code=status, headers=headers)
+        t = svc.download_transfer(sess, peer, sf, start)
+        if length == 0:  # an empty file
+            svc.finish_transfer(sess, t, "done")
+            return Response(b"", status_code=status, headers=headers)
+        return StreamingResponse(svc.iter_file(sess, t, path, sf, start, end), status_code=status, headers=headers)
+
     return app
+
+
+def parse_range(header: str | None, size: int) -> tuple[int, int] | str | None:
+    """One "bytes=a-b" / "bytes=a-" / "bytes=-n" range -> (start, end) inclusive; None = send the whole file (no or
+    an unsupported header, e.g. several ranges); "unsatisfiable" -> 416."""
+    if not header or not header.strip().lower().startswith("bytes="):
+        return None
+    spec = header.strip()[6:].strip()
+    if "," in spec:
+        return None
+    first, sep, last = spec.partition("-")
+    if not sep:
+        return None
+    try:
+        if first.strip() == "":
+            n = int(last)
+            if n <= 0:
+                return "unsatisfiable"
+            start, end = max(0, size - n), size - 1
+        else:
+            start = int(first)
+            if start >= size:
+                return "unsatisfiable"
+            end = int(last) if last.strip() else size - 1
+            if start < 0 or end < start:
+                return None
+            end = min(end, size - 1)
+    except ValueError:
+        return None
+    if start >= size or end < start:
+        return "unsatisfiable"
+    return start, end
+
+
+def content_disposition(name: str) -> str:
+    """attachment; filename="<ASCII fallback>"; filename*=UTF-8''<percent-encoded> (RFC 6266)."""
+    from urllib.parse import quote
+
+    fallback = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\;' else "_" for ch in name) or "download"
+    return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(name, safe='')}"
