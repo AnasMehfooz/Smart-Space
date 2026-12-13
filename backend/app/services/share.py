@@ -1,4 +1,5 @@
-"""Share and Receive (BE-70 Same Wi-Fi): sessions, peers, offers, uploads, history, and the share server's life.
+"""Share and Receive (BE-70 Same Wi-Fi, BE-71 Anywhere): sessions, peers, offers, uploads, history, and the share
+server's life. Anywhere is a second transport for the same sessions (app/services/share_anywhere.py).
 
 Sessions live in memory only: codes, keys and cookies are never written to disk, and a backend restart ends every
 session. Only the history of transfers goes into the database (`share_transfers`). The LAN share server
@@ -37,6 +38,7 @@ log = get_logger("share")
 
 TOPIC = "share"
 LAN_TTL_S = 10 * 60            # a Same Wi-Fi link works for 10 minutes until a device has connected
+ANYWHERE_TTL_S = 60 * 60       # an Anywhere link works for 1 hour until a device has connected
 IDLE_TTL_S = 30 * 60           # an open session with no activity for 30 minutes closes itself
 TOMBSTONE_S = 60 * 60          # an expired session answers 410 (not 404) for this long
 MAX_CODE_ATTEMPTS = 5          # wrong codes (or keys) per session, then the session is locked
@@ -45,6 +47,7 @@ MAX_FILES_PER_SESSION = 500
 MAX_PEERS_PER_SESSION = 20     # devices that may sit in "waiting for the PC" at the same time
 SLUG_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # no 0/o, 1/l/i: the link is typed on another PC
 LAN_SLUG_LEN = 4
+ANYWHERE_SLUG_LEN = 8          # the link goes through our server, so the slug is longer than on the Wi-Fi
 RECEIVED_DIR = "Received"
 SWEEP_INTERVAL_S = 2.0
 DOWNLOAD_CHUNK = 256 * 1024
@@ -287,6 +290,9 @@ class ShareService:
         self._last_lan_end = 0.0  # time.monotonic() when a Same Wi-Fi share last ended (the stop grace counts from it)
         self._server_lock = None
         self._ip_next: dict[str, float] = {}
+        from app.services.share_anywhere import AnywhereService
+
+        self.anywhere = AnywhereService(self)
         self._cleanup_old_parts()
 
     # ---- helpers ----------------------------------------------------------------------------------------
@@ -357,8 +363,8 @@ class ShareService:
     # ---- sessions ---------------------------------------------------------------------------------------
     def create(self, mode: str, direction: str, file_ids: list[int] | None, host: str | None) -> ShareSession:
         """Make a session in memory (the caller starts the share server). Validates everything first."""
-        if mode != "lan":
-            raise AppError("ANYWHERE_UNAVAILABLE", "Anywhere sharing isn't available yet", details={"mode": mode})
+        if mode not in ("lan", "anywhere"):
+            raise AppError("VALIDATION_ERROR", "mode must be 'lan' or 'anywhere'")
         if direction not in ("send", "receive"):
             raise AppError("VALIDATION_ERROR", "direction must be 'send' or 'receive'")
         self.ctx.workspace.require_root()
@@ -368,10 +374,13 @@ class ShareService:
             raise AppError("VALIDATION_ERROR", "A receive session has no files")
         now = time.time()
         with self._lock:
+            lan = mode == "lan"
             sess = ShareSession(
-                id=uuid.uuid4().hex, mode=mode, direction=direction, slug=self._new_slug(LAN_SLUG_LEN),
-                key=secrets.token_urlsafe(18), code=f"{secrets.randbelow(10**6):06d}", host=host,
-                created_at=now, expires_at=now + LAN_TTL_S)
+                id=uuid.uuid4().hex, mode=mode, direction=direction,
+                slug=self._new_slug(LAN_SLUG_LEN if lan else ANYWHERE_SLUG_LEN),
+                key=secrets.token_urlsafe(18),  # 144 bits; Anywhere: the only secret, in the link fragment
+                code=f"{secrets.randbelow(10**6):06d}" if lan else None, host=host if lan else None,
+                created_at=now, expires_at=now + (LAN_TTL_S if lan else ANYWHERE_TTL_S))
             for sf in self._snapshot(sess, list(file_ids or [])):
                 sf.index = sess.next_index
                 sess.next_index += 1
@@ -381,6 +390,14 @@ class ShareService:
         log.info("share_session_created", session_id=sess.id, slug=sess.slug, mode=mode, direction=direction,
                  files=len(sess.files))
         return sess
+
+    def new_slug_for(self, sess: ShareSession) -> None:
+        """Anywhere: the connection server already has a room with this slug; take another one."""
+        with self._lock:
+            if self._by_slug.get(sess.slug) is sess:
+                del self._by_slug[sess.slug]
+            sess.slug = self._new_slug(ANYWHERE_SLUG_LEN)
+            self._by_slug[sess.slug] = sess
 
     def get(self, session_id: str) -> ShareSession:
         """For the main API: an open session, else SHARE_SESSION_NOT_FOUND (404) or SHARE_EXPIRED (410)."""
@@ -431,6 +448,9 @@ class ShareService:
             raise AppError("SHARE_SESSION_NOT_FOUND", "This share doesn't exist (anymore)")
         self._end(sess, "closed")
 
+    def end_session(self, sess: ShareSession, status: str, reason: str | None = None) -> None:
+        self._end(sess, status, reason)
+
     def _end(self, sess: ShareSession, status: str, reason: str | None = None) -> None:
         """Close or expire: cancel running transfers, delete unfinished .part files, tell the app."""
         from app.services.purge import safe_unlink
@@ -452,6 +472,8 @@ class ShareService:
             transfers = [t for t in sess.transfers.values() if t.status == "in_progress"]
         for t in transfers:
             self.finish_transfer(sess, t, "cancelled", error="cancelled")
+        if sess.mode == "anywhere":
+            self.anywhere.stop(sess)  # close the peer connections, remove the room, close the socket
         self.emit(sess, "session_closed" if status == "closed" else "session_expired",
                   **({"reason": reason} if reason else {}))
         log.info("share_session_ended", session_id=sess.id, slug=sess.slug, status=status, reason=reason)
@@ -503,10 +525,11 @@ class ShareService:
     def network(self) -> dict[str, Any]:
         addresses, preferred = lan_addresses()
         return {"addresses": addresses, "preferred": preferred, "port": self.port, "connected": bool(preferred),
-                "pc_name": self.pc_name, "anywhere": {"available": False, "reason": "not_built"}}
+                "pc_name": self.pc_name, "anywhere": self.anywhere.status()}
 
     async def open_session(self, mode: str, direction: str, file_ids: list[int] | None) -> ShareSession:
-        """POST /share/sessions: validate, make the session, start the share server if it isn't running."""
+        """POST /share/sessions: validate, make the session, then start the share server if it isn't running (Same
+        Wi-Fi) or host the session's room on the connection server (Anywhere; the PC only connects out)."""
         if mode == "lan":
             _, preferred = lan_addresses()
             if not preferred:
@@ -515,8 +538,11 @@ class ShareService:
             preferred = None
         sess = self.create(mode, direction, file_ids, preferred)
         try:
-            await self.ensure_server()
-        except Exception:
+            if mode == "lan":
+                await self.ensure_server()
+            else:
+                await self.anywhere.open(sess)
+        except BaseException:
             self._end(sess, "closed")
             raise
         return sess
@@ -647,6 +673,7 @@ class ShareService:
             self._stop_task.cancel()
         for s in self.open_sessions():
             self._end(s, "closed")
+        await self.anywhere.aclose()
         await self._stop_server()
 
     # ---- devices (called by the share server) ----------------------------------------------------------
@@ -1208,14 +1235,18 @@ class ShareService:
 
     # ---- output -----------------------------------------------------------------------------------------
     def session_out(self, sess: ShareSession, port: int | None) -> dict[str, Any]:
-        url = f"http://{sess.host}:{port}/s/{sess.slug}" if sess.host and port else None
+        if sess.mode == "anywhere":  # the link the user sends; the key is only in its fragment
+            url = qr_url = self.anywhere.link_url(sess)
+        else:
+            url = f"http://{sess.host}:{port}/s/{sess.slug}" if sess.host and port else None
+            qr_url = f"{url}#k={sess.key}" if url else None
         with self._lock:
             files = [{"file_id": f.file_id, "name": f.name, "size_bytes": f.size} for f in sess.files.values()]
             peers = [{"id": p.id, "label": p.label, "status": p.status, "connection": p.connection}
                      for p in sess.peers.values()]
         return {
             "id": sess.id, "mode": sess.mode, "direction": sess.direction, "status": sess.status,
-            "url": url, "qr_url": f"{url}#k={sess.key}" if url else None, "code": sess.code,
+            "url": url, "qr_url": qr_url, "code": sess.code,
             "expires_at": _iso(sess.expires_at), "files": files, "peers": peers,
             "save_folder": RECEIVED_DIR if sess.direction == "receive" else None,
         }

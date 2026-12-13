@@ -51,7 +51,7 @@ def test_create_validation(svc_env, tmp_path):
     assert code_of("lan", "send", [999999], "h") == "FILE_NOT_FOUND"
     assert code_of("lan", "send", [], "h") == "VALIDATION_ERROR"
     assert code_of("lan", "receive", [ids["Mietvertrag.pdf"]], "h") == "VALIDATION_ERROR"
-    assert code_of("anywhere", "send", [ids["Mietvertrag.pdf"]], "h") == "ANYWHERE_UNAVAILABLE"
+    assert code_of("cloud", "send", [ids["Mietvertrag.pdf"]], "h") == "VALIDATION_ERROR"
     # a row pointing outside the workspace, and a file that is gone from disk
     (tmp_path / "secret.txt").write_text("x")
     out_ids = add_file_rows(ctx, root, {"../secret.txt": None, "gone.txt": b"x"})

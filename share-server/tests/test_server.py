@@ -89,6 +89,17 @@ def joined(c, h, **kw):
     return b, j
 
 
+def dropped(hub, slug=SLUG):
+    """Wait until the server has handled the PC's socket closing (it runs on the server's own loop)."""
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        room = hub.rooms.get(slug)
+        if room is None or room.host is None:
+            return
+        time.sleep(0.01)
+    raise AssertionError("the server never noticed the PC's socket closing")
+
+
 def closed(ws):
     with pytest.raises(WebSocketDisconnect):
         ws.receive_json()
@@ -168,7 +179,7 @@ def test_slug_taken_and_the_pc_reconnects_with_its_secret(env):
     b, j = joined(c, h)
     h.close()  # the PC's socket drops...
     again = hosted(c)  # ...and it comes back with the same secret
-    assert again.receive_json() == {"t": "peer_joined", "peer": j["peer"]}  # the browser is still there
+    assert again.receive_json() == {"t": "peer_joined", "peer": j["peer"], "replay": True}  # still there
     again.send_json({"t": "signal", "peer": j["peer"], "data": {"x": 1}})
     assert b.receive_json() == {"t": "signal", "data": {"x": 1}}
 
@@ -257,6 +268,7 @@ def test_host_offline_then_removed_after_two_minutes(env):
     c, hub, clock, _ = env
     h = hosted(c)
     h.close()
+    dropped(hub)
     c.portal.call(hub.sweep)
     b = join(c)
     assert b.receive_json() == {"t": "error", "code": "host_offline"}
@@ -265,6 +277,47 @@ def test_host_offline_then_removed_after_two_minutes(env):
     assert SLUG not in hub.rooms
     b = join(c)
     assert b.receive_json() == {"t": "error", "code": "host_offline"}
+    other = host(c, secret="x" * 32)  # nobody else gets the slug
+    assert other.receive_json() == {"t": "error", "code": "slug_taken"}
+    back = hosted(c)  # the PC wakes up: same secret, the room is back and joins work again
+    joined(c, back)
+
+
+def test_a_room_back_after_the_pc_slept_keeps_its_lock_and_expiry(env):
+    c, hub, clock, _ = env
+    h = hosted(c, expires_in=600)
+    b, j = joined(c, h)
+    h.send_json({"t": "lock", "peer": j["peer"]})
+    h.send_json({"t": "ping"})
+    h.receive_json()
+    expires = hub.rooms[SLUG].expires_at
+    b.close()
+    h.receive_json()  # peer_left
+    h.close()
+    dropped(hub)
+    clock.t += 121
+    c.portal.call(hub.sweep)
+    assert SLUG not in hub.rooms
+    back = hosted(c, expires_in=3600)
+    assert hub.rooms[SLUG].expires_at == expires  # not extended by coming back
+    stranger = join(c)
+    assert stranger.receive_json() == {"t": "error", "code": "already_used"}  # still one device per link
+    again = join(c, rejoin=j["rejoin"])
+    assert again.receive_json()["t"] == "joined"
+
+
+def test_too_many_rooms_on_coming_back_keeps_the_slug(env):
+    c, hub, clock, s = env
+    h = hosted(c)
+    h.close()
+    dropped(hub)
+    clock.t += 121
+    c.portal.call(hub.sweep)
+    others = [hosted(c, slug=f"room{i:04d}", secret=f"{i:032d}") for i in range(10)]
+    full = host(c)
+    assert full.receive_json() == {"t": "error", "code": "too_many_rooms"}
+    thief = host(c, secret="x" * 32)
+    assert thief.receive_json() == {"t": "error", "code": "slug_taken"}  # the tombstone is still there
 
 
 def test_room_limits(env):
@@ -334,3 +387,13 @@ def test_logs_never_carry_slugs_secrets_or_bodies(env, caplog):
     assert caplog.records and slug_hash(SLUG) in text
     for bad in (SLUG, SECRET, "SECRETSDP", j["rejoin"], "testclient"):
         assert bad not in text
+
+
+def test_uvicorn_never_logs_ips_or_paths():
+    """uvicorn would log "<ip> - WebSocket /ws/join/<slug> [accepted]" at INFO."""
+    from shareserver.__main__ import configure_logging
+
+    configure_logging()
+    assert not logging.getLogger("uvicorn.error").isEnabledFor(logging.INFO)
+    assert not logging.getLogger("uvicorn.access").isEnabledFor(logging.INFO)
+    assert logging.getLogger("shareserver").isEnabledFor(logging.INFO)

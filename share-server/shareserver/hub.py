@@ -5,7 +5,9 @@ them as opaque JSON. Nothing here looks inside a signal, and nothing is written 
 
 A room is removed when the PC sends "close", when it expires (nobody got in within expires_in, at most 1 h), or 2
 minutes after the PC's socket dropped. Why it ended is remembered for a while (a tombstone), so a late join gets
-"expired" / "closed" / "host_offline" instead of "not_found".
+"expired" / "closed" / "host_offline" instead of "not_found". A PC that was offline (asleep) comes back with its
+host_secret and gets the same room back (its lock, join history and expiry included); no one else can take a slug
+that just ended.
 
 One device per link: after the PC authenticated a device inside the encrypted channel it sends "lock"; from then
 on only that device may join again (it proves it with the "rejoin" token the server gave it when it joined, so a
@@ -71,7 +73,7 @@ class Hub:
         self.s = settings
         self.now = clock
         self.rooms: dict[str, Room] = {}
-        self.tombstones: dict[str, tuple[str, float]] = {}  # slug -> (reason, until)
+        self.tombstones: dict[str, tuple[str, float, Room]] = {}  # slug -> (reason, until, the ended room)
         self.ws_times: dict[str, deque] = {}  # ip -> times of WebSocket connections in the last minute
 
     # ---- limits -------------------------------------------------------------------------------------------
@@ -109,19 +111,28 @@ class Hub:
                 await _quiet_close(old, 4000)
             event("host_back", room, peers=len(room.peers))
         else:
-            if slug in self.tombstones:
-                await sock.send({"t": "error", "code": "slug_taken"})  # never reuse a slug that just ended
+            tomb = self.tombstones.get(slug)
+            back = (tomb is not None and tomb[0] == "host_offline"
+                    and hmac.compare_digest(tomb[2].secret.encode(), secret.encode()))
+            if tomb is not None and not back:
+                await sock.send({"t": "error", "code": "slug_taken"})  # never hand out a slug that just ended
                 return None
             if self.rooms_of(ip) >= self.s.max_rooms_per_ip:
                 await sock.send({"t": "error", "code": "too_many_rooms"})
                 return None
-            room = Room(slug, secret, ip, now + min(ttl, self.s.room_ttl_max_s), sock)
+            if back:  # the PC woke up: the same room again, still locked to its device, with its old expiry
+                del self.tombstones[slug]
+                room = tomb[2]
+                room.host, room.host_dropped_at, room.ip = sock, None, ip
+                event("room_back", room)
+            else:
+                room = Room(slug, secret, ip, now + min(ttl, self.s.room_ttl_max_s), sock)
+                event("room_open", room, rooms=len(self.rooms) + 1)
             self.rooms[slug] = room
-            event("room_open", room, rooms=len(self.rooms))
         await sock.send({"t": "hosted"})
         await sock.send({"t": "ice", "iceServers": ice_servers(self.s, slug)})
-        for p in room.peers.values():  # browsers still connected while the PC was away
-            await sock.send({"t": "peer_joined", "peer": p.id})
+        for p in room.peers.values():  # browsers still connected while the PC was away (it may still have a
+            await sock.send({"t": "peer_joined", "peer": p.id, "replay": True})  # live peer connection with them)
         return room
 
     async def from_host(self, room: Room, sock: Socket, msg: dict) -> bool:
@@ -157,7 +168,7 @@ class Hub:
     async def join(self, sock: Socket, slug: str, rejoin: str | None) -> tuple[Room, Peer] | None:
         room = self.rooms.get(slug)
         if room is None:
-            reason = self.tombstones.get(slug, ("not_found", 0))[0]
+            reason = self.tombstones.get(slug, ("not_found", 0, ""))[0]
             await sock.send({"t": "error", "code": reason})
             return None
         if room.host is None:
@@ -212,7 +223,7 @@ class Hub:
         if self.rooms.get(room.slug) is not room:
             return
         del self.rooms[room.slug]
-        self.tombstones[room.slug] = (reason, self.now() + self.s.tombstone_s)
+        self.tombstones[room.slug] = (reason, self.now() + self.s.tombstone_s, room)
         for p in list(room.peers.values()):
             await _quiet_send(p.sock, {"t": "error", "code": reason})
             await _quiet_close(p.sock)
@@ -232,7 +243,7 @@ class Hub:
                 await self.end(room, "host_offline")
             elif room.locked_peer is None and now >= room.expires_at:
                 await self.end(room, "expired")
-        for slug, (_, until) in list(self.tombstones.items()):
+        for slug, (_, until, _secret) in list(self.tombstones.items()):
             if now >= until:
                 del self.tombstones[slug]
         for ip, q in list(self.ws_times.items()):
