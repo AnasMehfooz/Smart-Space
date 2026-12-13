@@ -72,6 +72,9 @@ class Config:
     # the Windows firewall rule predictable; if it is busy a free one is used.
     share_port: int = 8731
     share_host: str = "0.0.0.0"
+    # After the last share ends the server answers "stopped" for this long, so open share pages (they poll every
+    # 3 s) show "Sharing was stopped" instead of "Connection lost". Only ended links are answered meanwhile.
+    share_stop_grace_s: float = 6.0
     extra: dict = field(default_factory=dict)
 
     @property

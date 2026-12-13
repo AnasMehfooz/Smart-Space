@@ -352,7 +352,8 @@ def test_concurrent_slices_are_all_counted(dl):
     sys.setswitchinterval(1e-6)
     try:
         ths = [threading.Thread(target=ctx.share._count_sent,
-                                args=(sess, key, sf.size, i * step, sf.size if i == n - 1 else (i + 1) * step))
+                                args=(sess, key, sf.size, i * step, sf.size if i == n - 1 else (i + 1) * step,
+                                      sess.transfers[key]))
                for i in range(n)]
         for th in ths:
             th.start()
@@ -361,3 +362,71 @@ def test_concurrent_slices_are_all_counted(dl):
     finally:
         sys.setswitchinterval(old)
     assert sess.sent_ranges[key] == [[0, sf.size]]
+
+
+def test_a_stream_of_a_finished_download_counts_for_nothing_later(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    sess = ctx.share.get(s["id"])
+    peer, sf = sess.peers[pid], sess.files[0]
+    a, b = _stream(ctx, sess, peer, sf, root, 0), _stream(ctx, sess, peer, sf, root, 0)
+    next(b)  # a second request for the same download (a browser retry) is running too
+    assert b"".join(a) == DATA and history(ctx)[0]["status"] == "done"
+    b"".join(b)  # it keeps going after the download is done
+    assert d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=0-999"}).content == DATA[:1000]  # later: 1000 bytes
+    rows = history(ctx)
+    assert len(rows) == 2 and rows[1]["status"] == "in_progress"
+    assert ctx.share.get(s["id"]).transfers[f"send:{pid}:0"].bytes_done == 1000
+
+
+def test_a_failed_download_leaves_nothing_for_the_next(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    sess = ctx.share.get(s["id"])
+    peer, sf = sess.peers[pid], sess.files[0]
+    half = 512 * 1024
+    a = _stream(ctx, sess, peer, sf, root, 0, half - 1)
+    next(a)
+    assert b"".join(_stream(ctx, sess, peer, sf, root, half)) == DATA[half:]  # the second half is sent
+
+    class Broken:
+        def __init__(self, f): self.f = f
+        def seek(self, *x): return self.f.seek(*x)
+        def read(self, n): raise OSError("disk")
+        def close(self): self.f.close()
+
+    broken = Broken(ctx.share.open_shared(sess, sf, root / "Report.pdf"))
+    assert list(ctx.share.iter_file(sess, peer, broken, sf, 262144, half - 1)) == []  # a read fails
+    a.close()
+    assert history(ctx)[0]["status"] == "failed"
+    d.get(f"/s/{slug}/files/0", headers={"Range": f"bytes=0-{half - 1}"})  # a new download gets the first half only
+    rows = history(ctx)
+    assert len(rows) == 2 and rows[1]["status"] == "in_progress"
+    assert sess.transfers[f"send:{pid}:0"].bytes_done == half
+
+
+def test_many_old_probes_dont_stop_a_full_download_from_being_done(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    for i in range(share_mod.MAX_SENT_RANGES + 5):
+        p = 800000 + 3 * i
+        assert d.get(f"/s/{slug}/files/0", headers={"Range": f"bytes={p}-{p}"}).status_code == 206
+    assert d.get(f"/s/{slug}/files/0").content == DATA
+    rows = history(ctx)
+    assert len(rows) == 1 and rows[0]["status"] == "done" and rows[0]["bytes_done"] == len(DATA)
+
+
+def test_old_probes_dont_count_into_a_new_download(dl, monkeypatch):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    assert d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=1000-"}).status_code == 206  # a probe, no row
+    sess = ctx.share.get(s["id"])
+    key = f"send:{pid}:0"
+    sess.sent_at[key] -= share_mod.NO_ROW_SLICES_TTL_S + 1  # ...long ago
+    d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=0-999"})
+    rows = history(ctx)
+    assert len(rows) == 1 and rows[0]["status"] == "in_progress" and sess.transfers[key].bytes_done == 1000

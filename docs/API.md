@@ -160,7 +160,9 @@ How it works: `POST /share/sessions` starts a second, small server on the Wi-Fi 
 8731 is taken; `SS_SHARE_PORT` changes it) and returns a link, a QR link and a 6-digit code. The other device opens
 the link, scans the QR code (unlocked at once) or types the code, and the PC gets `peer_joined`. **Nothing moves
 until the PC user clicks Allow** (send: the device; receive: each `offer`). The share server only listens while a
-Same Wi-Fi session is open and stops after the last one ends. `/api/v1` itself stays on 127.0.0.1.
+Same Wi-Fi session is open and stops 6 s after the last one ends (in those seconds it only tells open share pages
+that their link is over, so they show "Sharing was stopped" rather than "Connection lost"). `/api/v1` itself stays on
+127.0.0.1.
 
 | Method + path | Notes |
 |---|---|

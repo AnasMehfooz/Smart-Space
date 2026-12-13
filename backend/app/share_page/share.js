@@ -211,10 +211,12 @@
   function reconnect() {
     if (current !== "lost") screenBeforeLost = current;
     show("lost");
+    $("lost-hint").hidden = true;
     var attempt = 0;
     function tryOnce() {
       var wait = RETRY_DELAYS_S[Math.min(attempt, RETRY_DELAYS_S.length - 1)];
       attempt++;
+      if (attempt > 3) $("lost-hint").hidden = false;  // about 15 s without the PC: it may have stopped sharing
       return countdown(wait).then(function () {
         return T.state().then(function (st) {
           show(screenBeforeLost || "loading");

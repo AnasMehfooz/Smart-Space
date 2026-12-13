@@ -268,3 +268,34 @@ def test_idle_connections_are_dropped_and_capped_per_ip(srv, monkeypatch):
         sk.close()
     time.sleep(0.3)
     assert httpx.get(f"http://127.0.0.1:{port}/s/{slug}", timeout=5).status_code == 200
+
+
+def test_open_pages_learn_the_share_was_stopped(srv):
+    """After the last share ends the server stays up briefly, answering only that the link is over, so a phone's
+    page shows "Sharing was stopped" instead of "Connection lost"; then the port closes."""
+    c, ctx, _, _, new_session, _ = srv
+    ctx.cfg.share_stop_grace_s = 1.5
+    s, slug = new_session()
+    url = f"http://127.0.0.1:{ctx.share.server_port}"
+    assert c.delete(f"/api/v1/share/sessions/{s['id']}").status_code == 204
+    assert ctx.share.server_running
+    assert httpx.get(f"{url}/s/{slug}/state", timeout=5).status_code == 404  # the page ends as "stopped"
+    s2, slug2 = new_session()  # a new share during the grace keeps the server
+    time.sleep(2)
+    assert ctx.share.server_running
+    assert httpx.get(f"{url}/s/{slug2}", timeout=5).status_code == 200
+    assert c.delete(f"/api/v1/share/sessions/{s2['id']}").status_code == 204
+    deadline = time.time() + 10
+    while ctx.share.server_running and time.time() < deadline:
+        time.sleep(0.1)
+    assert not ctx.share.server_running
+    closed = False
+    while not closed and time.time() < deadline:  # the stop is under way; wait for the port to refuse
+        try:
+            httpx.get(f"{url}/s/{slug2}", timeout=2)
+            time.sleep(0.2)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            closed = True
+        except httpx.RemoteProtocolError:
+            time.sleep(0.2)
+    assert closed
