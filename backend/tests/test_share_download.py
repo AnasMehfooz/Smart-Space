@@ -176,3 +176,52 @@ def test_parse_range(header, size, expected):
 
 def test_content_disposition():
     assert content_disposition('a"b\\c;d.txt') == "attachment; filename=\"a_b_c_d.txt\"; filename*=UTF-8''a%22b%5Cc%3Bd.txt"
+
+
+# ---- review fixes ----------------------------------------------------------------------------------------------
+def test_deny_stops_a_running_download(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    sess = ctx.share.get(s["id"])
+    peer, sf = sess.peers[pid], sess.files[0]
+    f = ctx.share.open_shared(sess, sf, root / "Report.pdf")
+    t = ctx.share.download_transfer(sess, peer, sf, 0)
+    gen = ctx.share.iter_file(sess, t, peer, f, sf, 0, sf.size - 1)
+    assert len(next(gen)) == 256 * 1024
+    assert c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/deny").status_code == 204
+    assert list(gen) == []  # nothing more after the PC said no
+    row = history(ctx)[0]
+    assert row["status"] == "cancelled" and row["error"] == "denied"
+    assert d.get(f"/s/{slug}/files/0").status_code == 403
+
+
+def test_a_file_that_cant_be_opened_gets_a_clean_error(dl, monkeypatch):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+
+    def locked(*a, **k):
+        raise PermissionError(13, "Permission denied", str(root / "Report.pdf"))
+
+    monkeypatch.setattr(share_mod, "open", locked, raising=False)
+    r = d.get(f"/s/{slug}/files/0")
+    assert r.status_code == 404 and r.json()["error"]["code"] == "FILE_NOT_FOUND"
+    assert "Report" not in r.text
+    assert history(ctx) == []
+
+
+def test_tail_probes_dont_mark_a_download_done(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    assert d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=-100"}).status_code == 206
+    assert history(ctx) == []  # a seek or probe alone isn't a download
+    d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=0-999"})
+    d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=-100"})
+    rows = history(ctx)
+    assert len(rows) == 1 and rows[0]["status"] == "in_progress"
+    assert ctx.share.get(s["id"]).transfers[f"send:{pid}:0"].bytes_done == 1000
+    d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=1000-"})
+    rows = history(ctx)
+    assert len(rows) == 1 and rows[0]["status"] == "done" and rows[0]["bytes_done"] == len(DATA)

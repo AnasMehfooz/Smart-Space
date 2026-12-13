@@ -244,3 +244,112 @@ def test_closing_the_session_deletes_part_files(rx):
     assert history(ctx)[0]["status"] == "cancelled"
     assert "transfer_failed" in names(events)
     assert put(d, slug, uid, 400, b"x").status_code == 404
+
+
+# ---- review fixes ----------------------------------------------------------------------------------------------
+def test_an_offer_waiting_for_the_pc_cant_be_swapped(rx):
+    """The PC accepts the files it was shown: a second offer while one waits is refused, and Allow can name the
+    offer it means."""
+    c, ctx, root, events, device, _ = rx
+    s, slug, d, pid = device()
+    a = d.post(f"/s/{slug}/offer", json={"files": [{"name": "photo.jpg", "size_bytes": 2}]}).json()["offer_id"]
+    r = d.post(f"/s/{slug}/offer", json={"files": [{"name": "evil.exe", "size_bytes": 3}]})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "OFFER_PENDING"
+    assert [e["files"][0]["name"] for n, e in events if n == "offer"] == ["photo.jpg"]
+    r = c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow", json={"offer_id": "f" * 32})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "OFFER_CHANGED"
+    assert c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow", json={"offer_id": a}).status_code == 204
+    st = d.get(f"/s/{slug}/state").json()
+    assert [u["name"] for u in st["uploads"]] == ["photo.jpg"]
+    # answered: the next offer is fine again, and needs its own Allow
+    b = d.post(f"/s/{slug}/offer", json={"files": [{"name": "two.jpg", "size_bytes": 1}]}).json()["offer_id"]
+    assert c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow", json={"offer_id": a}).status_code == 409
+    assert c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/deny", json={"offer_id": b}).status_code == 204
+    assert d.get(f"/s/{slug}/state").json()["peer_status"] == "allowed"
+
+
+def test_disk_check_counts_files_already_accepted(rx, monkeypatch):
+    c, ctx, root, events, device, offer_and_accept = rx
+    gb = 1024 ** 3
+    monkeypatch.setattr(ctx.share, "disk_free", lambda path: int(2.5 * gb))
+    s, slug, d, pid = device()
+    offer_and_accept(s, slug, d, pid, [{"name": "a.iso", "size_bytes": gb}])  # 1 + 1 GB reserve <= 2.5
+    r = d.post(f"/s/{slug}/offer", json={"files": [{"name": "b.iso", "size_bytes": int(0.6 * gb)}]})
+    assert r.status_code == 507 and r.json()["error"]["code"] == "DISK_FULL"  # 0.6 + 1 still to come + 1 > 2.5
+    # an offer that fit when it came, but not anymore when the PC clicks Allow
+    s2, slug2, d2, pid2 = device()
+    monkeypatch.setattr(ctx.share, "disk_free", lambda path: int(3.5 * gb))
+    assert d2.post(f"/s/{slug2}/offer", json={"files": [{"name": "c.iso", "size_bytes": gb}]}).status_code == 200
+    monkeypatch.setattr(ctx.share, "disk_free", lambda path: int(2.5 * gb))
+    r = c.post(f"/api/v1/share/sessions/{s2['id']}/peers/{pid2}/allow")
+    assert r.status_code == 507
+    assert d2.get(f"/s/{slug2}/state").json()["offers"][0]["status"] == "waiting_approval"
+
+
+def test_failed_cross_drive_copy_leaves_nothing_under_the_real_name(rx, monkeypatch):
+    c, ctx, root, events, device, offer_and_accept = rx
+    s, slug, d, pid = device()
+    uid = offer_and_accept(s, slug, d, pid, [{"name": "big.bin", "size_bytes": 10}])[0]["upload_id"]
+    real_replace = share_mod.os.replace
+
+    def replace(src, dst):
+        if str(src).endswith(".part"):
+            raise OSError(18, "cross-device link")  # the data folder is on another drive
+        return real_replace(src, dst)
+
+    def copyfile(src, dst):
+        open(dst, "wb").write(b"half")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(share_mod.os, "replace", replace)
+    monkeypatch.setattr(share_mod.shutil, "copyfile", copyfile)
+    r = put(d, slug, uid, 0, b"0123456789")
+    assert r.status_code == 507
+    assert list((root / "Received").iterdir()) == []
+    assert history(ctx)[0]["status"] == "failed"
+
+
+def test_cross_drive_copy_works(rx, monkeypatch):
+    c, ctx, root, events, device, offer_and_accept = rx
+    s, slug, d, pid = device()
+    uid = offer_and_accept(s, slug, d, pid, [{"name": "big.bin", "size_bytes": 10}])[0]["upload_id"]
+    real_replace = share_mod.os.replace
+
+    def replace(src, dst):
+        if str(src).endswith(".part"):
+            raise OSError(18, "cross-device link")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(share_mod.os, "replace", replace)
+    assert put(d, slug, uid, 0, b"0123456789").json()["status"] == "done"
+    assert [p.name for p in (root / "Received").iterdir()] == ["big.bin"]
+    assert (root / "Received" / "big.bin").read_bytes() == b"0123456789"
+    assert not (ctx.share.part_dir / f"{uid}.part").exists()
+
+
+def test_names_with_emoji_fit_the_file_system(rx):
+    c, ctx, root, events, device, offer_and_accept = rx
+    s, slug, d, pid = device()
+    name = "\U0001F600" * 150 + ".jpg"
+    assert share_mod.name_len(safe_name(name)) <= 200 and safe_name(name).endswith(".jpg")
+    uid = offer_and_accept(s, slug, d, pid, [{"name": name, "size_bytes": 1}])[0]["upload_id"]
+    assert put(d, slug, uid, 0, b"!").json()["status"] == "done"
+    saved = list((root / "Received").iterdir())
+    assert len(saved) == 1 and saved[0].name.endswith(".jpg") and saved[0].read_bytes() == b"!"
+
+
+def test_share_closed_while_the_last_chunk_is_saved(rx):
+    c, ctx, root, events, device, offer_and_accept = rx
+    s, slug, d, pid = device()
+    uid = offer_and_accept(s, slug, d, pid, [{"name": "x.bin", "size_bytes": 3}])[0]["upload_id"]
+    sess = ctx.share.get(s["id"])
+    up = sess.uploads[uid]
+    t = ctx.share.start_transfer(sess, f"recv:{uid}", sess.peers[pid], "x.bin", 3)
+    up.part_path.write_bytes(b"abc")
+    up.received = 3
+    sess.status = "closed"  # _end ran between the chunk's checks and the finish step
+    with pytest.raises(share_mod.AppError):
+        with up.lock:
+            ctx.share._finish_upload(sess, up, t)
+    assert up.status == "cancelled" and not up.part_path.exists()
+    assert not (root / "Received" / "x.bin").exists() and t.status == "cancelled"

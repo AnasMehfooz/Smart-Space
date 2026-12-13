@@ -18,6 +18,7 @@ from email.utils import formatdate
 from typing import TYPE_CHECKING, Any
 
 import uvicorn
+from uvicorn.protocols.http.h11_impl import H11Protocol
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
@@ -42,15 +43,56 @@ SECURITY_HEADERS = [
     (b"x-frame-options", b"DENY"),
     (b"content-security-policy", PAGE_CSP.encode()),
 ]
+FIRST_REQUEST_TIMEOUT_S = 10.0   # a connection must send a whole request head within this
+MAX_CONNECTIONS_PER_IP = 16      # a browser opens ~6 per host; more from one device is abuse
 STATIC = {"share.js": "text/javascript; charset=utf-8", "share.css": "text/css; charset=utf-8"}
+
+
+class ShareH11Protocol(H11Protocol):
+    """uvicorn's h11 protocol with two limits it doesn't have, so one device on the Wi-Fi can't fill the share
+    server's 64 connections with idle sockets (slowloris): a new connection has 10 s to send its first request head,
+    and one IP may hold at most 16 connections. Slow uploads are not affected (the head has arrived by then)."""
+
+    _per_ip: dict[str, int] = {}
+
+    def connection_made(self, transport) -> None:  # type: ignore[override]
+        super().connection_made(transport)
+        self._ip = self.client[0] if self.client else ""
+        self._first_timer = None
+        n = self._per_ip.get(self._ip, 0) + 1
+        self._per_ip[self._ip] = n
+        if n > MAX_CONNECTIONS_PER_IP:
+            transport.close()
+            return
+        self._first_timer = self.loop.call_later(FIRST_REQUEST_TIMEOUT_S, self._no_request)
+
+    def _no_request(self) -> None:
+        self._first_timer = None
+        if self.cycle is None and not self.transport.is_closing():
+            self.transport.close()
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        if getattr(self, "_first_timer", None) is not None:
+            self._first_timer.cancel()
+            self._first_timer = None
+        ip = getattr(self, "_ip", None)
+        if ip is not None:
+            n = self._per_ip.get(ip, 1) - 1
+            if n > 0:
+                self._per_ip[ip] = n
+            else:
+                self._per_ip.pop(ip, None)
+            self._ip = None
+        super().connection_lost(exc)
 
 
 class ShareServer(uvicorn.Server):
     """uvicorn.Server that leaves the process's signal handlers to the main server."""
 
     def __init__(self, app: FastAPI):
-        super().__init__(uvicorn.Config(app, log_config=None, access_log=False, lifespan="off", server_header=False,
-                                        timeout_graceful_shutdown=1, limit_concurrency=64, timeout_keep_alive=10))
+        super().__init__(uvicorn.Config(app, http=ShareH11Protocol, log_config=None, access_log=False,
+                                        lifespan="off", server_header=False, timeout_graceful_shutdown=1,
+                                        limit_concurrency=64, timeout_keep_alive=10))
 
     @contextlib.contextmanager
     def capture_signals(self):
@@ -302,11 +344,15 @@ def create_share_app(svc: "ShareService") -> FastAPI:
         headers["content-length"] = str(length)
         if request.method == "HEAD":
             return Response(status_code=status, headers=headers)
+        f = await run_in_threadpool(svc.open_shared, sess, sf, path)
         t = svc.download_transfer(sess, peer, sf, start)
         if length == 0:  # an empty file
-            svc.finish_transfer(sess, t, "done")
+            f.close()
+            if t is not None:
+                svc.finish_transfer(sess, t, "done")
             return Response(b"", status_code=status, headers=headers)
-        return StreamingResponse(svc.iter_file(sess, t, path, sf, start, end), status_code=status, headers=headers)
+        return StreamingResponse(svc.iter_file(sess, t, peer, f, sf, start, end), status_code=status,
+                                 headers=headers)
 
     return app
 

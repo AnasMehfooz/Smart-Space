@@ -2481,6 +2481,7 @@
           "share"
         ],
         "summary": "Send: the device may download. Receive: accept the device's pending offer",
+        "description": "Optional body {offer_id} (from the `offer` event): accept exactly that offer; 409 OFFER_CHANGED if it was\nalready answered. Without it, the device's one waiting offer is accepted (a device can't replace it).",
         "operationId": "allow_api_v1_share_sessions__session_id__peers__peer_id__allow_post",
         "security": [
           {
@@ -2507,6 +2508,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ShareDecisionIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "204": {
             "description": "Successful Response"
@@ -2556,6 +2574,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ShareDecisionIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "204": {
             "description": "Successful Response"
@@ -5320,6 +5355,24 @@
           "available"
         ],
         "title": "ShareAnywhereStatus"
+      },
+      "ShareDecisionIn": {
+        "properties": {
+          "offer_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Offer Id"
+          }
+        },
+        "type": "object",
+        "title": "ShareDecisionIn"
       },
       "ShareFileOut": {
         "properties": {

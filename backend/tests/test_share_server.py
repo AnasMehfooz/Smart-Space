@@ -242,3 +242,29 @@ def test_pyinstaller_ships_the_page():
 
     spec = (app_dir().parent / "smartspace-backend.spec").read_text(encoding="utf-8")
     assert '("app/share_page", "app/share_page")' in spec
+
+
+def test_idle_connections_are_dropped_and_capped_per_ip(srv, monkeypatch):
+    """Slowloris: a connection that never sends a request is closed; one IP can't hold every slot."""
+    import socket
+
+    from app import share_server
+
+    monkeypatch.setattr(share_server, "FIRST_REQUEST_TIMEOUT_S", 0.5)
+    c, ctx, _, _, new_session, _ = srv
+    _, slug = new_session()
+    port = ctx.share.server_port
+    idle = socket.create_connection(("127.0.0.1", port), timeout=5)
+    idle.sendall(b"GET /s/" + slug.encode() + b" HTTP/1.1\r\nHost: 127.0.0.1\r\n")  # never finishes the head
+    idle.settimeout(5)
+    assert idle.recv(10) == b""  # closed by the server after the deadline
+    idle.close()
+    monkeypatch.setattr(share_server, "MAX_CONNECTIONS_PER_IP", 3)
+    monkeypatch.setattr(share_server, "FIRST_REQUEST_TIMEOUT_S", 30)
+    socks = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(4)]
+    socks[3].settimeout(5)
+    assert socks[3].recv(10) == b""  # the 4th from this IP is closed at once
+    for sk in socks:
+        sk.close()
+    time.sleep(0.3)
+    assert httpx.get(f"http://127.0.0.1:{port}/s/{slug}", timeout=5).status_code == 200

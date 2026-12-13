@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import Paging, get_ctx, sse_response
-from app.schemas import Page, ShareFilesIn, ShareNetworkOut, ShareSessionIn, ShareSessionOut, ShareTransferOut
+from app.schemas import Page, ShareDecisionIn, ShareFilesIn, ShareNetworkOut, ShareSessionIn, ShareSessionOut, ShareTransferOut
 
 router = APIRouter(prefix="/share", tags=["share"])
 
@@ -49,14 +49,16 @@ def remove_file(session_id: str, file_id: int, ctx=Depends(get_ctx)):
 
 @router.post("/sessions/{session_id}/peers/{peer_id}/allow", status_code=204, response_class=Response,
              summary="Send: the device may download. Receive: accept the device's pending offer")
-def allow(session_id: str, peer_id: str, ctx=Depends(get_ctx)):
-    ctx.share.allow(session_id, peer_id)
+def allow(session_id: str, peer_id: str, body: ShareDecisionIn | None = None, ctx=Depends(get_ctx)):
+    """Optional body {offer_id} (from the `offer` event): accept exactly that offer; 409 OFFER_CHANGED if it was
+    already answered. Without it, the device's one waiting offer is accepted (a device can't replace it)."""
+    ctx.share.allow(session_id, peer_id, body.offer_id if body else None)
 
 
 @router.post("/sessions/{session_id}/peers/{peer_id}/deny", status_code=204, response_class=Response,
              summary="The device's page shows \"The PC said no.\"")
-def deny(session_id: str, peer_id: str, ctx=Depends(get_ctx)):
-    ctx.share.deny(session_id, peer_id)
+def deny(session_id: str, peer_id: str, body: ShareDecisionIn | None = None, ctx=Depends(get_ctx)):
+    ctx.share.deny(session_id, peer_id, body.offer_id if body else None)
 
 
 @router.delete("/sessions/{session_id}", status_code=204, response_class=Response,

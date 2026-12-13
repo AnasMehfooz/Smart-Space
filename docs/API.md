@@ -168,7 +168,7 @@ Same Wi-Fi session is open and stops after the last one ends. `/api/v1` itself s
 | `POST /share/sessions` `{mode: "lan", direction: "send"\|"receive", file_ids?}` | 201 Session. Send needs 1-500 `file_ids` (indexed files in the workspace). 409 `WORKSPACE_NOT_SET`, 400 `NO_NETWORK`, 404 `FILE_NOT_FOUND` (unknown, removed, excluded or gone from disk), 503 `ANYWHERE_UNAVAILABLE` for `mode: "anywhere"` |
 | `GET /share/sessions/{id}` | Session. 404 `SHARE_SESSION_NOT_FOUND`, 410 `SHARE_EXPIRED` |
 | `POST /share/sessions/{id}/files` `{file_ids}` / `DELETE /share/sessions/{id}/files/{file_id}` | add / remove files on a send share → Session |
-| `POST /share/sessions/{id}/peers/{peer_id}/allow` / `.../deny` | 204. Allow also accepts the device's waiting offer. One device per share: allowing a second → 403 `SHARE_ALREADY_USED`; the other waiting devices are declined. Deny on an allowed receiving device declines only its new offer |
+| `POST /share/sessions/{id}/peers/{peer_id}/allow` / `.../deny`, optional body `{offer_id}` | 204. Allow also accepts the device's waiting offer; pass the `offer_id` from the `offer` event to accept exactly the files shown (409 `OFFER_CHANGED` if they were already answered). A device can't replace an offer the PC hasn't answered (its page gets 409 `OFFER_PENDING`). Allow re-checks disk space (507 `DISK_FULL`). One device per share: allowing a second → 403 `SHARE_ALREADY_USED`; the other waiting devices are declined. Deny on an allowed receiving device declines only its new offer; on a sending share it also stops a running download |
 | `DELETE /share/sessions/{id}` | 204. Stops the share: running transfers are cancelled, half-received files deleted |
 | `GET /share/transfers?limit&offset&direction=send\|receive&mode=lan\|anywhere` | history, newest first: `{items: [{id, mode, direction, peer_label, file_name, size_bytes, bytes_done, status: in_progress/done/failed/cancelled, saved_rel_path, file_id, error, started_at, finished_at}], total}` |
 | `DELETE /share/transfers` | 204, clears the history (running transfers stay) |
@@ -180,7 +180,8 @@ save_folder}`. Show `url` and `code` as text and `qr_url` as the QR code (it is 
 is never sent to a server). `label` is the device, e.g. "Pixel 8", "iPhone", "Windows PC".
 
 Timeouts: a link nobody connects to expires 10 minutes after it was made (`session_expired {reason: "link_expired"}`);
-an open share with no activity for 30 minutes closes itself (`reason: "idle"`). 5 wrong codes lock the share
+if devices joined but none was allowed, it expires 20 minutes after it was made. A share with an allowed device and no
+activity for 30 minutes closes itself (`reason: "idle"`). 5 wrong codes lock the share
 (`code_locked`, status `locked`): start a new one.
 
 **`GET /share/events`** (every event has `session_id`):

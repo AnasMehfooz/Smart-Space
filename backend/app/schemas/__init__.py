@@ -506,6 +506,10 @@ class ShareSessionIn(BaseModel):
     file_ids: list[int] | None = Field(default=None, max_length=500)
 
 
+class ShareDecisionIn(BaseModel):
+    offer_id: str | None = Field(default=None, max_length=64)
+
+
 class ShareFilesIn(BaseModel):
     file_ids: list[int] = Field(min_length=1, max_length=500)
 

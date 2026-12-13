@@ -124,14 +124,23 @@ def safe_name(raw: str) -> str:
     return fit_name(name, MAX_NAME_CHARS)
 
 
-def fit_name(name: str, max_chars: int) -> str:
-    """Shorten a name to max_chars, keeping its extension (if it has a sensible one)."""
-    if len(name) <= max_chars:
+def name_len(s: str) -> int:
+    """Length the file system counts: UTF-16 units on Windows (an emoji is 2), bytes elsewhere."""
+    return len(s.encode("utf-16-le")) // 2 if os.name == "nt" else len(s.encode("utf-8", "surrogatepass"))
+
+
+def fit_name(name: str, max_len: int) -> str:
+    """Shorten a name to max_len (in name_len units), keeping its extension (if it has a sensible one). Cuts whole
+    code points, so a surrogate pair is never split."""
+    if name_len(name) <= max_len:
         return name or "file"
     stem, ext = os.path.splitext(name)
-    if not ext or len(ext) > 20 or len(ext) >= max_chars:
+    if not ext or len(ext) > 20 or name_len(ext) >= max_len // 2:
         stem, ext = name, ""
-    return (stem[: max(1, max_chars - len(ext))].rstrip(". ") or "file") + ext
+    budget = max(1, max_len - name_len(ext))
+    while stem and name_len(stem) > budget:
+        stem = stem[:-1]
+    return (stem.rstrip(". ") or "file") + ext
 
 
 def _iso(ts: float) -> str:
@@ -199,6 +208,7 @@ class Transfer:
     last_bytes_at: float = field(default_factory=time.monotonic)
     last_emit: float = 0.0
     paused: bool = False
+    covered: int = 0          # downloads: bytes 0..covered-1 were sent (Range requests that continue count)
 
 
 @dataclass
@@ -261,15 +271,14 @@ class ShareService:
             if slug not in self._by_slug:
                 return slug
 
-    def _cleanup_old_parts(self, max_age_s: float = 24 * 3600) -> None:
-        """On start: unfinished uploads from earlier runs (their sessions are gone) older than a day."""
+    def _cleanup_old_parts(self) -> None:
+        """On start: unfinished uploads from earlier runs. Sessions live in memory only, so no .part file can be
+        resumed after a restart; all of them go (the spec asks for those older than 24 h, a subset)."""
         from app.services.purge import safe_unlink
 
-        now = time.time()
         for p in self.part_dir.glob("*.part"):
             try:
-                if now - p.stat().st_mtime > max_age_s:
-                    safe_unlink(self.ctx, p)
+                safe_unlink(self.ctx, p)
             except (OSError, PermissionError):
                 pass
 
@@ -409,9 +418,7 @@ class ShareService:
                     del self._by_slug[sess.slug]
             transfers = [t for t in sess.transfers.values() if t.status == "in_progress"]
             uploads = [u for u in sess.uploads.values() if u.status not in ("done",)]
-        for t in transfers:
-            self.finish_transfer(sess, t, "cancelled", error="cancelled")
-        for u in uploads:
+        for u in uploads:  # waits for a chunk being written; a finishing upload sees the session closed
             with u.lock:
                 if u.status != "done":
                     u.status = "cancelled"
@@ -419,6 +426,8 @@ class ShareService:
                     safe_unlink(self.ctx, u.part_path)
                 except (OSError, PermissionError):
                     log.warning("share_part_delete_failed", session_id=sess.id)
+        for t in transfers:
+            self.finish_transfer(sess, t, "cancelled", error="cancelled")
         self.emit(sess, "session_closed" if status == "closed" else "session_expired",
                   **({"reason": reason} if reason else {}))
         log.info("share_session_ended", session_id=sess.id, slug=sess.slug, status=status, reason=reason)
@@ -431,6 +440,9 @@ class ShareService:
             sessions = list(self._sessions.values())
         for s in sessions:
             if s.status in ("waiting", "locked") and now >= s.expires_at:
+                self._end(s, "expired", "link_expired")
+            elif s.status == "connected" and s.allowed_peer() is None and now >= s.expires_at + LAN_TTL_S:
+                # devices joined but the PC never allowed one: unlocking or offering doesn't keep it open forever
                 self._end(s, "expired", "link_expired")
             elif s.status == "connected" and now - s.last_activity >= IDLE_TTL_S:
                 self._end(s, "expired", "idle")
@@ -533,8 +545,8 @@ class ShareService:
                 self.sweep()
                 self.check_paused()
                 self._prune_ip_waits()
-            except Exception:
-                log.exception("share_sweep_failed")
+            except Exception as e:  # no traceback: it could carry a path
+                log.warning("share_sweep_failed", error=e.__class__.__name__)
             if not self.open_sessions("lan"):
                 break
         await self._stop_server()
@@ -602,7 +614,6 @@ class ShareService:
             sess.peers[peer.id] = peer
             if sess.status == "waiting":
                 sess.status = "connected"
-            sess.last_activity = time.time()
         self.emit(sess, "peer_joined", peer={"id": peer.id, "label": peer.label, "status": peer.status,
                                               "connection": peer.connection})
         log.info("share_peer_joined", session_id=sess.id, slug=sess.slug)
@@ -658,42 +669,81 @@ class ShareService:
             raise AppError("FILE_CHANGED", "This file changed on the PC. Ask them to share it again.")
         return self.resolve_file(sf.rel_path), st
 
-    def download_transfer(self, sess: ShareSession, peer: Peer, sf: SharedFile, start: int) -> Transfer:
+    def open_shared(self, sess: ShareSession, sf: SharedFile, path: Path):
+        """Open the file before the response starts, so a locked or vanished file gets a clean error (and nothing
+        with its name or path reaches the log)."""
+        try:
+            f = open(path, "rb")
+        except OSError as e:
+            log.warning("share_open_failed", session_id=sess.id, error=e.__class__.__name__)
+            raise AppError("FILE_NOT_FOUND", "This file can't be read on the PC right now") from None
+        st = os.fstat(f.fileno())
+        if st.st_size != sf.size or st.st_mtime_ns != sf.mtime_ns:
+            f.close()
+            raise AppError("FILE_CHANGED", "This file changed on the PC. Ask them to share it again.")
+        return f
+
+    def download_transfer(self, sess: ShareSession, peer: Peer, sf: SharedFile, start: int) -> Transfer | None:
         """The history row for a download. A Range request that continues an earlier one counts into the same row;
-        a new download from byte 0 after the last one finished gets a new row."""
+        a new download from byte 0 after the last one ended gets a new row. A Range that starts past what was sent
+        (a tail probe, a seek) isn't counted at all."""
         key = f"send:{peer.id}:{sf.index}"
         with self._lock:
             t = sess.transfers.get(key)
-        if t is None or (t.status != "in_progress" and start == 0):
-            t = self.start_transfer(sess, key, peer, sf.name, sf.size, file_id=sf.file_id)
-        return t
+        if t is not None and t.status == "in_progress":
+            return t if start <= t.covered else None
+        return self.start_transfer(sess, key, peer, sf.name, sf.size, file_id=sf.file_id) if start == 0 else None
 
-    def iter_file(self, sess: ShareSession, t: Transfer, path: Path, sf: SharedFile, start: int, end: int):
-        """The bytes start..end (inclusive), 256 KB at a time, counted as progress. Runs in a worker thread
-        (Starlette iterates a sync generator in the thread pool). Stops if the share is closed."""
-        with open(path, "rb") as f:
-            st = os.fstat(f.fileno())
-            if st.st_size != sf.size or st.st_mtime_ns != sf.mtime_ns:
-                return  # changed between the check and the open: send nothing
+    def iter_file(self, sess: ShareSession, t: Transfer | None, peer: Peer, f, sf: SharedFile, start: int, end: int):
+        """The bytes start..end (inclusive) of the open file f, 256 KB at a time, counted as progress. Runs in a
+        worker thread (Starlette iterates a sync generator in the thread pool). Stops if the share is closed, the
+        file is removed from it, or the PC declines the device."""
+        try:
             f.seek(start)
             pos, remaining = start, end - start + 1
             while remaining > 0:
-                if not sess.is_open or sess.files.get(sf.index) is not sf:
+                if not sess.is_open or sess.files.get(sf.index) is not sf or peer.status != "allowed":
                     return
-                chunk = f.read(min(DOWNLOAD_CHUNK, remaining))
+                try:
+                    chunk = f.read(min(DOWNLOAD_CHUNK, remaining))
+                except OSError as e:
+                    log.warning("share_read_failed", session_id=sess.id, error=e.__class__.__name__)
+                    if t is not None:
+                        self.finish_transfer(sess, t, "failed", error="read_failed")
+                    return
                 if not chunk:
                     break
                 yield chunk
                 pos += len(chunk)
                 remaining -= len(chunk)
-                self.progress(sess, t, pos)
-        if pos >= sf.size:
-            self.progress(sess, t, pos, force=True)
-            self.finish_transfer(sess, t, "done")
+                if t is not None and t.status == "in_progress" and start <= t.covered:
+                    t.covered = max(t.covered, pos)
+                    self.progress(sess, t, t.covered)
+            if t is not None and t.status == "in_progress" and t.covered >= sf.size:
+                self.progress(sess, t, t.covered, force=True)
+                self.finish_transfer(sess, t, "done")
+        finally:
+            f.close()
 
     # ---- receive: offers, chunked uploads, finish -------------------------------------------------------
     def disk_free(self, path: Path) -> int:
         return shutil.disk_usage(path).free
+
+    def pending_upload_bytes(self) -> int:
+        """Bytes still to come for uploads the PC already accepted (all open sessions)."""
+        with self._lock:
+            return sum(max(0, u.size - u.received) for s in self._sessions.values() if s.is_open
+                       for u in s.uploads.values() if u.status in ("waiting", "uploading"))
+
+    def check_disk(self, total: int) -> None:
+        """total more bytes + what accepted uploads still need + 1 GB must fit on the workspace and tmp drives."""
+        need = total + self.pending_upload_bytes() + DISK_RESERVE
+        root = self.ctx.workspace.require_root()
+        for d in {str(root), str(self.part_dir)}:
+            free = self.disk_free(Path(d))
+            if free < need:
+                raise AppError("DISK_FULL", "Not enough space on the PC for these files",
+                               details={"needed_bytes": need, "free_bytes": free})
 
     def make_offer(self, sess: ShareSession, peer: Peer, files: Any) -> Offer:
         """POST /s/{slug}/offer: the device wants to send these files; the PC user is asked to accept."""
@@ -712,24 +762,20 @@ class ShareService:
             clean.append({"name": safe_name(name), "size": size,
                           "last_modified_ms": int(lm) if lm is not None and 0 < lm < 4102444800000 else None})
         total = sum(f["size"] for f in clean)
-        root = self.ctx.workspace.require_root()
-        for d in {str(root), str(self.part_dir)}:
-            free = self.disk_free(Path(d))
-            if free < total + DISK_RESERVE:
-                raise AppError("DISK_FULL", "Not enough space on the PC for these files",
-                               details={"needed_bytes": total + DISK_RESERVE, "free_bytes": free})
+        self.check_disk(total)
         with self._lock:
             if not sess.is_open:
                 raise AppError("NOT_FOUND", "Not found")
             mine = [o for o in sess.offers.values() if o.peer_id == peer.id]
             if len(mine) >= MAX_OFFERS_PER_PEER:
                 raise AppError("VALIDATION_ERROR", "Too many offers")
-            for o in mine:  # a new offer replaces one the PC hasn't answered yet
-                if o.status == "waiting_approval":
-                    o.status = "denied"
+            if any(o.status == "waiting_approval" for o in mine):
+                # never swap the offer the PC user is looking at for another one
+                raise AppError("OFFER_PENDING", "Wait until the PC answers the files you sent")
             offer = Offer(uuid.uuid4().hex, peer.id, clean, total)
             sess.offers[offer.id] = offer
-            sess.last_activity = time.time()
+            if peer.status == "allowed":
+                sess.last_activity = time.time()
         self.emit(sess, "offer", peer_id=peer.id, offer_id=offer.id, total_bytes=total,
                   files=[{"name": f["name"], "size_bytes": f["size"]} for f in clean])
         log.info("share_offer", session_id=sess.id, files=len(clean), total_bytes=total)
@@ -794,7 +840,7 @@ class ShareService:
     def _reserve(self, folder: Path, name: str) -> Path:
         """name, else "name (1).ext", "name (2).ext"... created empty with O_EXCL, so nothing is ever overwritten."""
         if os.name == "nt":  # stay below MAX_PATH (260) even in a deep workspace folder; " (9999)" may be added
-            name = fit_name(name, max(16, WIN_MAX_PATH - len(str(folder)) - 1 - 7))
+            name = fit_name(name, max(16, WIN_MAX_PATH - name_len(str(folder)) - 1 - 7))
         stem, ext = os.path.splitext(name)
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
         for i in range(10000):
@@ -814,14 +860,28 @@ class ShareService:
         from app.services.paths import rel_of
         from app.services.purge import safe_unlink
 
+        if not sess.is_open:  # the share was stopped while the last chunk was written: like any unfinished file
+            up.status = "cancelled"
+            try:
+                safe_unlink(self.ctx, up.part_path)
+            except (OSError, PermissionError):
+                pass
+            self.finish_transfer(sess, t, "cancelled", error="cancelled")
+            raise AppError("NOT_FOUND", "Not found")
         target: Path | None = None
+        tmp: Path | None = None
         try:
             folder = self.received_dir()
             target = self._reserve(folder, up.name)
             try:
                 os.replace(up.part_path, target)  # same drive: atomic, replaces only our empty placeholder
             except OSError:
-                shutil.copyfile(up.part_path, target)  # the data folder is on another drive
+                # the data folder is on another drive: copy next to the target first, so a failed copy never
+                # leaves a cut-off file under the real name, then swap it in
+                tmp = folder / f".{up.id}.part~"
+                shutil.copyfile(up.part_path, tmp)
+                os.replace(tmp, target)
+                tmp = None
                 safe_unlink(self.ctx, up.part_path)
             if up.last_modified_ms:
                 try:
@@ -831,12 +891,12 @@ class ShareService:
                     pass
         except Exception as e:
             up.status = "failed"
-            if target is not None:
-                try:
-                    if target.exists() and target.stat().st_size == 0 and up.size:
-                        target.unlink()
-                except OSError:
-                    pass
+            for leftover in (tmp, target):  # both were created by us for this upload
+                if leftover is not None:
+                    try:
+                        leftover.unlink(missing_ok=True)
+                    except OSError:
+                        pass
             try:
                 safe_unlink(self.ctx, up.part_path)
             except (OSError, PermissionError):
@@ -862,8 +922,8 @@ class ShareService:
             elif self.ctx.workspace.was_scanned():
                 threading.Thread(target=self.ctx.indexer.check_path, args=(path,), name="share-index",
                                  daemon=True).start()
-        except Exception:
-            log.exception("share_index_failed")
+        except Exception as e:
+            log.warning("share_index_failed", error=e.__class__.__name__)
 
     def ip_wait(self, ip: str | None) -> float:
         """Seconds this IP still has to wait after its last wrong code."""
@@ -885,8 +945,19 @@ class ShareService:
             raise AppError("NOT_FOUND", "This device isn't part of the share")
         return peer
 
-    def allow(self, session_id: str, peer_id: str) -> None:
-        """Send: the device may download now. Receive: accept that device's pending offer."""
+    def _waiting_offer(self, sess: ShareSession, peer: Peer, offer_id: str | None) -> Offer | None:
+        """The offer this decision is about (call with self._lock held). With an offer_id it must be that device's
+        and still waiting, else OFFER_CHANGED (the PC's screen is out of date)."""
+        if offer_id is None:
+            return next((o for o in sess.offers.values()
+                         if o.peer_id == peer.id and o.status == "waiting_approval"), None)
+        offer = sess.offers.get(offer_id)
+        if offer is None or offer.peer_id != peer.id or offer.status != "waiting_approval":
+            raise AppError("OFFER_CHANGED", "These files were already answered or withdrawn")
+        return offer
+
+    def allow(self, session_id: str, peer_id: str, offer_id: str | None = None) -> None:
+        """Send: the device may download now. Receive: accept that device's waiting offer (or exactly offer_id)."""
         sess = self.get(session_id)
         if sess.status == "locked":
             raise AppError("SHARE_LOCKED", "Too many wrong codes. This link is closed.")
@@ -897,38 +968,43 @@ class ShareService:
             other = sess.allowed_peer()
             if other is not None and other is not peer:
                 raise AppError("SHARE_ALREADY_USED", "Another device is already connected to this share")
+            offer = self._waiting_offer(sess, peer, offer_id)
+            if offer is not None:
+                self.check_disk(offer.total_bytes)  # earlier offers may have been accepted since this one came
             peer.status = "allowed"
             for p in sess.peers.values():  # one device per session: the others can't get in anymore
                 if p is not peer and p.status == "waiting_approval":
                     p.status = "denied"
-            offer = next((o for o in sess.offers.values()
-                          if o.peer_id == peer.id and o.status == "waiting_approval"), None)
+            if offer is not None:
+                self._accept_offer(sess, offer)
             sess.last_activity = time.time()
-        if offer is not None:
-            self.accept_offer(sess, offer)
         log.info("share_peer_allowed", session_id=sess.id)
 
-    def deny(self, session_id: str, peer_id: str) -> None:
+    def deny(self, session_id: str, peer_id: str, offer_id: str | None = None) -> None:
+        """Send: the device can't download (a running download stops). Receive: decline its waiting offer; a device
+        that was never allowed is declined with it."""
         sess = self.get(session_id)
         with self._lock:
             peer = self._peer(sess, peer_id)
-            offer = next((o for o in sess.offers.values()
-                          if o.peer_id == peer.id and o.status == "waiting_approval"), None)
+            offer = self._waiting_offer(sess, peer, offer_id)
             if offer is not None:
                 offer.status = "denied"
             if peer.status != "allowed" or offer is None:  # an allowed sender's later offer: only that offer
                 peer.status = "denied"
             sess.last_activity = time.time()
+            running = [t for t in sess.transfers.values()
+                       if t.peer_id == peer.id and t.status == "in_progress"] if peer.status == "denied" else []
+        for t in running:  # its downloads stop now (iter_file also checks the peer between chunks)
+            self.finish_transfer(sess, t, "cancelled", error="denied")
         log.info("share_peer_denied", session_id=sess.id)
 
-    def accept_offer(self, sess: ShareSession, offer: Offer) -> None:
-        """Turn an accepted offer into uploads the device can PUT chunks to."""
-        with self._lock:
-            offer.status = "allowed"
-            for f in offer.files:
-                uid = uuid.uuid4().hex
-                sess.uploads[uid] = Upload(uid, offer.peer_id, offer.id, f["name"], f["size"],
-                                           f.get("last_modified_ms"), self.part_dir / f"{uid}.part")
+    def _accept_offer(self, sess: ShareSession, offer: Offer) -> None:
+        """Turn an accepted offer into uploads the device can PUT chunks to (call with self._lock held)."""
+        offer.status = "allowed"
+        for f in offer.files:
+            uid = uuid.uuid4().hex
+            sess.uploads[uid] = Upload(uid, offer.peer_id, offer.id, f["name"], f["size"],
+                                       f.get("last_modified_ms"), self.part_dir / f"{uid}.part")
 
     # ---- transfers (history) ----------------------------------------------------------------------------
     def start_transfer(self, sess: ShareSession, key: str, peer: Peer, file_name: str, size: int,

@@ -436,8 +436,34 @@
     setText("receive-error", "");
     updateReceiveButtons();
   });
-  /** After a page reload: the same file picked again continues where it stopped. */
+  /** After a page reload: the same file picked again continues where it stopped, or rejoins the offer that is
+   *  still waiting for the PC (saved as "offer:<offer_id>:<index>"). */
   function checkResume(it) {
+    var ref = /^offer:([^:]+):(\d+)$/.exec(it.uploadId || "");
+    if (ref) {
+      it.uploadId = null;
+      return T.state().then(function (st) {
+        var offer = (st.offers || []).filter(function (o) { return o.offer_id === ref[1]; })[0];
+        var idx = parseInt(ref[2], 10);
+        if (offer && offer.status === "waiting_approval") {
+          it.status = "offered";
+          it.offerId = offer.offer_id;
+          it.offerIndex = idx;
+          if (!receive.waitingOffer) receive.waitingOffer = { id: offer.offer_id, items: [] };
+          if (receive.waitingOffer.id === offer.offer_id) receive.waitingOffer.items.push(it);
+          updateRow(it, "Waiting for the PC…");
+          setText("receive-status", "Waiting for the PC to accept…");
+          updateReceiveButtons();
+          return schedulePoll(300);
+        }
+        var up = offer && offer.status === "allowed"
+          ? (st.uploads || []).filter(function (u) { return u.offer_id === offer.offer_id; })[idx] : null;
+        if (!up) { dropResume(it); return updateReceiveButtons(); }
+        it.uploadId = up.upload_id;
+        storeSet(it.key, up.upload_id);
+        checkResume(it);
+      }, function () { dropResume(it); updateReceiveButtons(); });
+    }
     T.uploadStatus(it.uploadId).then(function (s) {
       if (s && s.status !== "done" && s.status !== "failed" && s.status !== "cancelled" && s.size_bytes === it.file.size) {
         it.received = s.received || 0;
@@ -514,7 +540,13 @@
     });
     T.offer(files).then(function (res) {
       receive.waitingOffer = { id: res.offer_id, items: toOffer };
-      toOffer.forEach(function (it) { it.status = "offered"; it.offerId = res.offer_id; updateRow(it, "Waiting for the PC…"); });
+      toOffer.forEach(function (it, i) {
+        it.status = "offered";
+        it.offerId = res.offer_id;
+        it.offerIndex = i;
+        storeSet(it.key, "offer:" + res.offer_id + ":" + i);  // a reload can pick the waiting offer up again
+        updateRow(it, "Waiting for the PC…");
+      });
       setText("receive-status", "Waiting for the PC to accept…");
       updateReceiveButtons();
       schedulePoll(300);
@@ -523,6 +555,9 @@
       if (err.network) return waitOnline().catch(function () { /* ended */ });
       if (endFor(err)) return;
       if (err.code === "DISK_FULL") return setText("receive-error", "There is not enough space on the PC for these files.");
+      if (err.code === "OFFER_PENDING") {
+        return setText("receive-error", "Wait until the PC answers the files you already sent, then send these.");
+      }
       if (err.code === "PAYLOAD_TOO_LARGE") return setText("receive-error", "Too many files at once. Send fewer files.");
       setText("receive-error", err.message || "The PC couldn't take these files.");
     });
@@ -536,14 +571,14 @@
     if (!offer || offer.status === "waiting_approval") return;
     receive.waitingOffer = null;
     if (offer.status !== "allowed") {
-      w.items.forEach(function (it) { it.status = "denied"; updateRow(it, "Not accepted"); });
+      w.items.forEach(function (it) { it.status = "denied"; storeSet(it.key, null); updateRow(it, "Not accepted"); });
       setText("receive-status", "");
       setText("receive-error", "The PC didn't accept these files.");
       return updateReceiveButtons();
     }
     var ups = (st.uploads || []).filter(function (u) { return u.offer_id === w.id; });
     w.items.forEach(function (it, i) {
-      var u = ups[i];
+      var u = ups[typeof it.offerIndex === "number" ? it.offerIndex : i];
       if (!u) { it.status = "failed"; return updateRow(it, "The PC couldn't take this file"); }
       it.uploadId = u.upload_id;
       it.received = u.received || 0;

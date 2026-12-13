@@ -108,11 +108,25 @@ def test_link_expires_after_ten_minutes(svc_env):
 def test_connected_session_closes_after_30_idle_minutes(svc_env):
     ctx, _, _, events = svc_env
     sess = ctx.share.create("lan", "receive", None, "h")
-    sess.status = "connected"  # a device unlocked it: the 10-minute link expiry no longer applies
-    ctx.share.sweep(now=time.time() + 20 * 60)
+    sess.status = "connected"  # a device was allowed: the 10-minute link expiry no longer applies
+    sess.peers["p1"] = share_mod.Peer("p1", "Pixel 8", None, status="allowed")
+    ctx.share.sweep(now=time.time() + 25 * 60)
     assert sess.status == "connected"
     ctx.share.sweep(now=time.time() + 31 * 60)
     assert sess.status == "expired" and ("session_expired", {"session_id": sess.id, "reason": "idle"}) in events
+
+
+def test_devices_the_pc_never_allowed_dont_keep_the_share_open(svc_env):
+    ctx, _, _, events = svc_env
+    sess = ctx.share.create("lan", "receive", None, "h")
+    for i in range(3):  # unlocking again and again doesn't count as activity
+        ctx.share.add_peer(sess, "Pixel 8", "192.168.1.30")
+    assert sess.status == "connected"
+    ctx.share.sweep(now=time.time() + 15 * 60)
+    assert sess.status == "connected"  # someone joined just before the 10 minutes: the PC user gets time
+    ctx.share.sweep(now=time.time() + 21 * 60)
+    assert sess.status == "expired"
+    assert ("session_expired", {"session_id": sess.id, "reason": "link_expired"}) in events
 
 
 def test_close_deletes_part_files_and_cancels_transfers(svc_env):
@@ -158,7 +172,8 @@ def test_old_part_files_are_cleaned_on_start(config):
     os.utime(old, (past, past))
     with TestClient(create_app(config)):
         pass
-    assert not old.exists() and new.exists()
+    # sessions live in memory: no .part file can be resumed after a restart, whatever its age
+    assert not old.exists() and not new.exists()
 
 
 def test_history_and_purge_scope(svc_env):
