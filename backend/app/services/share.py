@@ -42,6 +42,7 @@ MAX_PEERS_PER_SESSION = 20     # devices that may sit in "waiting for the PC" at
 SLUG_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # no 0/o, 1/l/i: the link is typed on another PC
 LAN_SLUG_LEN = 4
 RECEIVED_DIR = "Received"
+SWEEP_INTERVAL_S = 2.0
 
 OPEN = ("waiting", "connected", "locked")
 
@@ -201,6 +202,12 @@ class ShareService:
         self.part_dir.mkdir(parents=True, exist_ok=True)
         self.wrong_code_delay = WRONG_CODE_DELAY_S
         self.server_port: int | None = None
+        self.app = None                 # the share server's FastAPI app (built on first use)
+        self._server = None
+        self._server_task = None
+        self._sweeper = None
+        self._server_lock = None
+        self._ip_next: dict[str, float] = {}
         self._cleanup_old_parts()
 
     # ---- helpers ----------------------------------------------------------------------------------------
@@ -423,17 +430,191 @@ class ShareService:
         self.close(session_id)
         await self.stop_server_if_idle()
 
-    # ---- share server (replaced by the real LAN server in M3) ---------------------------------------------
+    # ---- the LAN share server ---------------------------------------------------------------------------
+    def _bind(self) -> socket.socket:
+        """Listen on SS_SHARE_PORT (8731) if it is free, else on any free port. On Windows the port is taken with
+        SO_EXCLUSIVEADDRUSE so no other program can listen on it at the same time."""
+        host, preferred = self.ctx.cfg.share_host, self.ctx.cfg.share_port
+        last: OSError | None = None
+        for port in ([preferred, 0] if preferred else [0]):
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                sock.bind((host, port))
+                sock.set_inheritable(True)
+                return sock
+            except OSError as e:
+                last = e
+                sock.close()
+        raise AppError("INTERNAL_ERROR", "Couldn't open a port for sharing",
+                       details={"reason": last.__class__.__name__ if last else None})
+
     async def ensure_server(self) -> None:
-        return None
+        """Start the share server (a second uvicorn.Server in this event loop) unless it already runs."""
+        import asyncio
+
+        if self._server_lock is None:
+            self._server_lock = asyncio.Lock()
+        async with self._server_lock:
+            if self._server is not None and self._server_task is not None and not self._server_task.done():
+                return
+            from app.share_server import ShareServer, create_share_app
+
+            if self.app is None:
+                self.app = create_share_app(self)
+            sock = self._bind()
+            server = ShareServer(self.app)
+            task = asyncio.create_task(server.serve(sockets=[sock]), name="share-server")
+            for _ in range(100):  # up to 5 s
+                if server.started or task.done():
+                    break
+                await asyncio.sleep(0.05)
+            if not server.started:
+                server.should_exit = True
+                sock.close()
+                raise AppError("INTERNAL_ERROR", "The share server didn't start")
+            self._server, self._server_task = server, task
+            self.server_port = int(sock.getsockname()[1])
+            self._sweeper = asyncio.create_task(self._sweep_loop(), name="share-sweeper")
+            log.info("share_server_started", port=self.server_port)
+
+    @property
+    def server_running(self) -> bool:
+        return self._server is not None and self._server_task is not None and not self._server_task.done()
+
+    async def _sweep_loop(self) -> None:
+        import asyncio
+
+        while True:
+            await asyncio.sleep(SWEEP_INTERVAL_S)
+            try:
+                self.sweep()
+                self.check_paused()
+                self._prune_ip_waits()
+            except Exception:
+                log.exception("share_sweep_failed")
+            if not self.open_sessions("lan"):
+                break
+        await self._stop_server()
 
     async def stop_server_if_idle(self) -> None:
-        return None
+        if not self.open_sessions("lan"):
+            await self._stop_server()
+
+    async def _stop_server(self) -> None:
+        import asyncio
+
+        server, task, sweeper = self._server, self._server_task, self._sweeper
+        if server is None:
+            return
+        self._server = self._server_task = self._sweeper = None
+        self.server_port = None
+        server.should_exit = True
+        if task is not None:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=5)
+            except (asyncio.TimeoutError, Exception):
+                server.force_exit = True
+        if sweeper is not None and sweeper is not asyncio.current_task():
+            sweeper.cancel()
+        log.info("share_server_stopped")
 
     async def aclose(self) -> None:
+        """Backend shutdown: end every session and stop the share server."""
         for s in self.open_sessions():
             self._end(s, "closed")
-        await self.stop_server_if_idle()
+        await self._stop_server()
+
+    # ---- devices (called by the share server) ----------------------------------------------------------
+    def by_slug(self, slug: str) -> ShareSession:
+        """The session behind a /s/{slug} link: 404 for unknown or closed (never says whether a slug existed),
+        410 for expired, 423 for locked."""
+        self.sweep()
+        with self._lock:
+            sess = self._by_slug.get(slug)
+        if sess is None or sess.status == "closed" or sess.mode != "lan":
+            raise AppError("NOT_FOUND", "Not found")
+        if sess.status == "expired":
+            raise AppError("SHARE_EXPIRED", "This link has expired")
+        if sess.status == "locked":
+            raise AppError("SHARE_LOCKED", "Too many wrong codes. This link is closed.")
+        return sess
+
+    def peer_for(self, sess: ShareSession, cookie: str | None) -> Peer | None:
+        if not cookie:
+            return None
+        found = None
+        with self._lock:
+            peers = list(sess.peers.values())
+        for p in peers:  # compare every one, in constant time
+            if p.cookie and hmac.compare_digest(p.cookie.encode(), cookie.encode()):
+                found = p
+        return found
+
+    def add_peer(self, sess: ShareSession, label: str, ip: str | None) -> Peer:
+        """A device unlocked the link (right code or key): it now waits for Allow on this PC."""
+        with self._lock:
+            if sess.allowed_peer() is not None or len(sess.peers) >= MAX_PEERS_PER_SESSION:
+                raise AppError("SHARE_ALREADY_USED", "This link is already used by another device")
+            peer = Peer(uuid.uuid4().hex, label, ip, cookie=secrets.token_urlsafe(32))
+            sess.peers[peer.id] = peer
+            if sess.status == "waiting":
+                sess.status = "connected"
+            sess.last_activity = time.time()
+        self.emit(sess, "peer_joined", peer={"id": peer.id, "label": peer.label, "status": peer.status,
+                                              "connection": peer.connection})
+        log.info("share_peer_joined", session_id=sess.id, slug=sess.slug)
+        return peer
+
+    def wrong_code(self, sess: ShareSession, ip: str | None) -> int:
+        """Count a wrong code or key; the 5th locks the session. Returns the attempts left."""
+        import time as _t
+
+        with self._lock:
+            sess.failed_code_attempts += 1
+            left = MAX_CODE_ATTEMPTS - sess.failed_code_attempts
+            lock_now = left <= 0 and sess.status in ("waiting", "connected")
+            if lock_now:
+                sess.status = "locked"
+            if ip:
+                self._ip_next[ip] = _t.monotonic() + self.wrong_code_delay
+        if lock_now:
+            self.emit(sess, "code_locked")
+            log.warning("share_code_locked", session_id=sess.id, slug=sess.slug)
+        return max(0, left)
+
+    def device_state(self, sess: ShareSession, peer: Peer) -> dict[str, Any]:
+        """GET /s/{slug}/state: what the device's page needs. File names only after Allow."""
+        out: dict[str, Any] = {"pc_name": self.pc_name, "direction": sess.direction, "peer_status": peer.status,
+                               "session_status": sess.status}
+        with self._lock:
+            if sess.direction == "send":
+                if peer.status == "allowed":
+                    out["files"] = [{"index": f.index, "name": f.name, "size_bytes": f.size}
+                                    for f in sess.files.values()]
+            else:
+                out["offers"] = [{"offer_id": o.id, "status": o.status, "total_bytes": o.total_bytes,
+                                  "files": [{"name": f["name"], "size_bytes": f["size"]} for f in o.files]}
+                                 for o in sess.offers.values() if o.peer_id == peer.id]
+                out["uploads"] = [{"upload_id": u.id, "offer_id": u.offer_id, "name": u.name, "size_bytes": u.size,
+                                   "received": u.received, "status": u.status}
+                                  for u in sess.uploads.values() if u.peer_id == peer.id]
+        return out
+
+    def ip_wait(self, ip: str | None) -> float:
+        """Seconds this IP still has to wait after its last wrong code."""
+        if not ip:
+            return 0.0
+        with self._lock:
+            until = self._ip_next.get(ip, 0.0)
+        return max(0.0, until - time.monotonic())
+
+    def _prune_ip_waits(self) -> None:
+        now = time.monotonic()
+        with self._lock:
+            for ip in [ip for ip, t in self._ip_next.items() if t < now]:
+                del self._ip_next[ip]
 
     def _peer(self, sess: ShareSession, peer_id: str) -> Peer:
         peer = sess.peers.get(peer_id)
