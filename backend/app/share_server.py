@@ -345,14 +345,14 @@ def create_share_app(svc: "ShareService") -> FastAPI:
         if request.method == "HEAD":
             return Response(status_code=status, headers=headers)
         f = await run_in_threadpool(svc.open_shared, sess, sf, path)
-        t = svc.download_transfer(sess, peer, sf, start)
+        svc.download_transfer(sess, peer, sf, start)
         if length == 0:  # an empty file
             f.close()
+            t = sess.transfers.get(f"send:{peer.id}:{sf.index}")
             if t is not None:
                 svc.finish_transfer(sess, t, "done")
             return Response(b"", status_code=status, headers=headers)
-        return StreamingResponse(svc.iter_file(sess, t, peer, f, sf, start, end), status_code=status,
-                                 headers=headers)
+        return StreamingResponse(svc.iter_file(sess, peer, f, sf, start, end), status_code=status, headers=headers)
 
     return app
 

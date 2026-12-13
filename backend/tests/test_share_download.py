@@ -186,8 +186,8 @@ def test_deny_stops_a_running_download(dl):
     sess = ctx.share.get(s["id"])
     peer, sf = sess.peers[pid], sess.files[0]
     f = ctx.share.open_shared(sess, sf, root / "Report.pdf")
-    t = ctx.share.download_transfer(sess, peer, sf, 0)
-    gen = ctx.share.iter_file(sess, t, peer, f, sf, 0, sf.size - 1)
+    ctx.share.download_transfer(sess, peer, sf, 0)
+    gen = ctx.share.iter_file(sess, peer, f, sf, 0, sf.size - 1)
     assert len(next(gen)) == 256 * 1024
     assert c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/deny").status_code == 204
     assert list(gen) == []  # nothing more after the PC said no
@@ -234,8 +234,8 @@ def test_resume_after_a_drop_mid_chunk_is_counted(dl):
     c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
     sess = ctx.share.get(s["id"])
     peer, sf = sess.peers[pid], sess.files[0]
-    gen = ctx.share.iter_file(sess, ctx.share.download_transfer(sess, peer, sf, 0), peer,
-                              ctx.share.open_shared(sess, sf, root / "Report.pdf"), sf, 0, sf.size - 1)
+    ctx.share.download_transfer(sess, peer, sf, 0)
+    gen = ctx.share.iter_file(sess, peer, ctx.share.open_shared(sess, sf, root / "Report.pdf"), sf, 0, sf.size - 1)
     got = next(gen) + next(gen)
     gen.close()  # the phone's Wi-Fi went off
     r = d.get(f"/s/{slug}/files/0", headers={"Range": f"bytes={len(got)}-"})
@@ -262,8 +262,8 @@ def test_removing_a_file_from_the_share_ends_its_download(dl):
     c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
     sess = ctx.share.get(s["id"])
     peer, sf = sess.peers[pid], sess.files[0]
-    gen = ctx.share.iter_file(sess, ctx.share.download_transfer(sess, peer, sf, 0), peer,
-                              ctx.share.open_shared(sess, sf, root / "Report.pdf"), sf, 0, sf.size - 1)
+    ctx.share.download_transfer(sess, peer, sf, 0)
+    gen = ctx.share.iter_file(sess, peer, ctx.share.open_shared(sess, sf, root / "Report.pdf"), sf, 0, sf.size - 1)
     next(gen)
     c.delete(f"/api/v1/share/sessions/{s['id']}/files/{ids['Report.pdf']}")
     assert list(gen) == []
@@ -281,3 +281,83 @@ def test_segmented_download_second_half_first(dl):
     assert r1.content + r2.content == DATA
     rows = history(ctx)
     assert len(rows) == 1 and rows[0]["status"] == "done" and rows[0]["bytes_done"] == len(DATA)
+
+
+def _stream(ctx, sess, peer, sf, root, start, end=None):
+    end = sf.size - 1 if end is None else end
+    ctx.share.download_transfer(sess, peer, sf, start)
+    return ctx.share.iter_file(sess, peer, ctx.share.open_shared(sess, sf, root / "Report.pdf"), sf, start, end)
+
+
+def test_a_tail_stream_that_began_before_the_row_counts(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    sess = ctx.share.get(s["id"])
+    peer, sf = sess.peers[pid], sess.files[0]
+    half = 512 * 1024
+    tail = _stream(ctx, sess, peer, sf, root, half)
+    first = next(tail)  # the tail stream is running, no row yet
+    head = d.get(f"/s/{slug}/files/0", headers={"Range": f"bytes=0-{half - 1}"}).content  # the row starts now
+    rest = b"".join(tail)
+    assert head + first + rest == DATA
+    rows = history(ctx)
+    assert len(rows) == 1 and rows[0]["status"] == "done" and rows[0]["bytes_done"] == len(DATA)
+
+
+def test_not_done_until_the_last_chunk_was_sent(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    sess = ctx.share.get(s["id"])
+    peer, sf = sess.peers[pid], sess.files[0]
+    gen = _stream(ctx, sess, peer, sf, root, 0)
+    got = b""
+    while len(got) < len(DATA):
+        got += next(gen)  # the last chunk was handed out...
+    gen.close()  # ...but the connection dropped while it was being sent
+    assert got == DATA and history(ctx)[0]["status"] == "in_progress"
+    r = d.get(f"/s/{slug}/files/0", headers={"Range": f"bytes={len(DATA) - 1000}-"})  # the browser resumes
+    assert r.content == DATA[-1000:]
+    assert history(ctx)[0]["status"] == "done"
+
+
+def test_many_tiny_range_requests_stay_cheap(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    sess = ctx.share.get(s["id"])
+    peer, sf = sess.peers[pid], sess.files[0]
+    t0 = time.perf_counter()
+    for i in range(1, 2001):
+        assert len(b"".join(_stream(ctx, sess, peer, sf, root, 2 * i, 2 * i))) == 1
+    assert len(sess.sent_ranges[f"send:{pid}:0"]) <= share_mod.MAX_SENT_RANGES
+    assert time.perf_counter() - t0 < 30
+
+
+def test_concurrent_slices_are_all_counted(dl):
+    import sys
+    import threading
+
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    sess = ctx.share.get(s["id"])
+    peer, sf = sess.peers[pid], sess.files[0]
+    ctx.share.download_transfer(sess, peer, sf, 0)
+    key = f"send:{pid}:0"
+    n = 50
+    step = sf.size // n
+    old = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        ths = [threading.Thread(target=ctx.share._count_sent,
+                                args=(sess, key, sf.size, i * step, sf.size if i == n - 1 else (i + 1) * step))
+               for i in range(n)]
+        for th in ths:
+            th.start()
+        for th in ths:
+            th.join()
+    finally:
+        sys.setswitchinterval(old)
+    assert sess.sent_ranges[key] == [[0, sf.size]]

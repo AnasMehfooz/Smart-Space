@@ -195,15 +195,19 @@ class Upload:
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
 
+MAX_SENT_RANGES = 64  # disjoint slices remembered per device and file (a flood of tiny Range requests stays cheap)
+
+
 def merge_range(ranges: list[list[int]], a: int, b: int) -> list[list[int]]:
-    """[start, end) ranges with a..b added, sorted and merged."""
+    """[start, end) ranges with a..b added, sorted and merged. At most MAX_SENT_RANGES: a slice that would need
+    one more separate range isn't recorded (that download then just isn't marked done)."""
     merged: list[list[int]] = []
     for r in sorted([*ranges, [a, b]]):
         if merged and r[0] <= merged[-1][1]:
             merged[-1][1] = max(merged[-1][1], r[1])
         else:
             merged.append(list(r))
-    return merged
+    return merged if len(merged) <= MAX_SENT_RANGES else ranges
 
 
 @dataclass
@@ -219,15 +223,6 @@ class Transfer:
     last_bytes_at: float = field(default_factory=time.monotonic)
     last_emit: float = 0.0
     paused: bool = False
-    ranges: list[list[int]] = field(default_factory=list)  # downloads: merged [start, end) byte ranges sent
-
-    def add_range(self, a: int, b: int) -> int:
-        """Record bytes a..b-1 as sent; returns how many distinct bytes were sent so far."""
-        self.ranges = merge_range(self.ranges, a, b)
-        return sum(e - s for s, e in self.ranges)
-
-    def complete(self) -> bool:
-        return self.ranges == [[0, self.size]]
 
 
 @dataclass
@@ -249,7 +244,7 @@ class ShareSession:
     offers: dict[str, Offer] = field(default_factory=dict)
     uploads: dict[str, Upload] = field(default_factory=dict)
     transfers: dict[str, Transfer] = field(default_factory=dict)  # key: "send:<peer>:<index>" or "recv:<upload>"
-    sent_ranges: dict[str, list[list[int]]] = field(default_factory=dict)  # slices sent with no download running
+    sent_ranges: dict[str, list[list[int]]] = field(default_factory=dict)  # "send:<peer>:<index>" -> bytes sent
     last_activity: float = field(default_factory=time.time)
     ended_at: float | None = None
 
@@ -715,56 +710,64 @@ class ShareService:
             raise AppError("FILE_CHANGED", "This file changed on the PC. Ask them to share it again.")
         return f
 
-    def download_transfer(self, sess: ShareSession, peer: Peer, sf: SharedFile, start: int) -> Transfer | None:
-        """The history row for a download. A Range request that continues an earlier one counts into the same row;
-        a new download from byte 0 after the last one ended gets a new row. A Range request with no download running
-        (a tail probe, a seek) isn't counted at all."""
+    def download_transfer(self, sess: ShareSession, peer: Peer, sf: SharedFile, start: int) -> None:
+        """Make the history row for a download that starts at byte 0, if none is running for this device and file.
+        Range requests that continue it (a resume, a segmented downloader, in any order) count into the same row;
+        a Range request alone (a tail probe, a seek) makes no row."""
         key = f"send:{peer.id}:{sf.index}"
         with self._lock:
             t = sess.transfers.get(key)
-        if t is not None and t.status == "in_progress":
-            return t  # every slice counts; the row is done once the slices cover the whole file
-        if start != 0:
-            return None  # remembered in sess.sent_ranges by iter_file, in case a download from byte 0 follows
-        t = self.start_transfer(sess, key, peer, sf.name, sf.size, file_id=sf.file_id)
-        with self._lock:
-            for a, b in sess.sent_ranges.pop(key, []):  # a segmented downloader may fetch the end first
-                t.add_range(a, b)
-        return t
+            if start != 0 or (t is not None and t.status == "in_progress"):
+                return
+        self.start_transfer(sess, key, peer, sf.name, sf.size, file_id=sf.file_id)
 
-    def iter_file(self, sess: ShareSession, t: Transfer | None, peer: Peer, f, sf: SharedFile, start: int, end: int):
+    def _count_sent(self, sess: ShareSession, key: str, size: int, a: int, b: int) -> Transfer | None:
+        """Record bytes a..b-1 as sent to this device; update the running row (looked up now, so a stream that began
+        before the row existed counts too). Returns the row if the whole file has now been sent."""
+        with self._lock:
+            ranges = sess.sent_ranges[key] = merge_range(sess.sent_ranges.get(key, []), a, b)
+            t = sess.transfers.get(key)
+            if t is None or t.status != "in_progress":
+                return None
+            sent = sum(e - s for s, e in ranges)
+            whole = ranges == [[0, size]]
+        self.progress(sess, t, sent, force=whole)
+        return t if whole else None
+
+    def iter_file(self, sess: ShareSession, peer: Peer, f, sf: SharedFile, start: int, end: int):
         """The bytes start..end (inclusive) of the open file f, 256 KB at a time, counted as progress. Runs in a
-        worker thread (Starlette iterates a sync generator in the thread pool). Stops if the share is closed, the
-        file is removed from it, or the PC declines the device."""
+        worker thread (Starlette iterates a sync generator in the thread pool and asks for the next chunk only after
+        the last one was sent). Stops if the share is closed, the file is removed from it, or the PC declines the
+        device."""
+        key = f"send:{peer.id}:{sf.index}"
         try:
             f.seek(start)
             pos, remaining = start, end - start + 1
             while remaining > 0:
                 if not sess.is_open or sess.files.get(sf.index) is not sf or peer.status != "allowed":
-                    if t is not None:  # closed, removed from the share, or declined: this download ends here
+                    t = sess.transfers.get(key)
+                    if t is not None:  # closed, removed from the share, or declined: the download ends here
                         self.finish_transfer(sess, t, "cancelled", error="cancelled")
                     return
                 try:
                     chunk = f.read(min(DOWNLOAD_CHUNK, remaining))
                 except OSError as e:
                     log.warning("share_read_failed", session_id=sess.id, error=e.__class__.__name__)
+                    t = sess.transfers.get(key)
                     if t is not None:
                         self.finish_transfer(sess, t, "failed", error="read_failed")
                     return
                 if not chunk:
                     break
-                if t is not None and t.status == "in_progress":  # counted when handed out (a resume after a
-                    sent = t.add_range(pos, pos + len(chunk))     # drop starts where the device stopped)
-                    self.progress(sess, t, sent, force=t.complete())
-                    if t.complete():
-                        self.finish_transfer(sess, t, "done")
-                elif t is None:
-                    key = f"send:{peer.id}:{sf.index}"
-                    with self._lock:
-                        sess.sent_ranges[key] = merge_range(sess.sent_ranges.get(key, []), pos, pos + len(chunk))
+                # counted when handed out, so a resume after a drop lines up with what the device has
+                done = self._count_sent(sess, key, sf.size, pos, pos + len(chunk))
                 yield chunk
                 pos += len(chunk)
                 remaining -= len(chunk)
+                if done is not None:  # only once the completing chunk was really sent
+                    with self._lock:
+                        sess.sent_ranges.pop(key, None)  # a later download from byte 0 starts afresh
+                    self.finish_transfer(sess, done, "done")
         finally:
             f.close()
 
