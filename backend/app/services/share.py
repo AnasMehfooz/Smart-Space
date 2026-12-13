@@ -254,6 +254,8 @@ class ShareSession:
     # requests in the last NO_ROW_SLICES_TTL_S seconds, e.g. a segmented downloader that fetches the end first
     sent_ranges: dict[str, list[list[int]]] = field(default_factory=dict)
     sent_at: dict[str, float] = field(default_factory=dict)
+    downloads_ended: dict[str, int] = field(default_factory=dict)  # per key; a stream begun before the last end
+    #                                                                 counts for nothing
     last_activity: float = field(default_factory=time.time)
     ended_at: float | None = None
 
@@ -282,6 +284,7 @@ class ShareService:
         self._server_task = None
         self._sweeper = None
         self._stop_task = None
+        self._last_lan_end = 0.0  # time.monotonic() when a Same Wi-Fi share last ended (the stop grace counts from it)
         self._server_lock = None
         self._ip_next: dict[str, float] = {}
         self._cleanup_old_parts()
@@ -437,6 +440,8 @@ class ShareService:
                 return
             sess.status = status
             sess.ended_at = time.time()
+            if sess.mode == "lan":
+                self._last_lan_end = time.monotonic()
             if status == "closed":
                 self._sessions.pop(sess.id, None)
                 if self._by_slug.get(sess.slug) is sess:
@@ -585,11 +590,11 @@ class ShareService:
             except Exception as e:  # no traceback: it could carry a path
                 log.warning("share_sweep_failed", error=e.__class__.__name__)
             if not self.open_sessions("lan"):
-                grace = self.ctx.cfg.share_stop_grace_s
-                if grace > 0:
-                    await asyncio.sleep(grace)  # let open pages see "expired" / "stopped"
-                if not self.open_sessions("lan"):
-                    break
+                left = self._grace_left()
+                if left > 0:  # let open pages see "expired" / "stopped" for the grace after the last share ended
+                    await asyncio.sleep(left)
+                    continue
+                break
         await self._stop_server()
 
     async def stop_server_if_idle(self) -> None:
@@ -599,18 +604,24 @@ class ShareService:
 
         if self.open_sessions("lan"):
             return
-        grace = self.ctx.cfg.share_stop_grace_s
-        if grace <= 0:
+        if self.ctx.cfg.share_stop_grace_s <= 0:
             await self._stop_server()
         elif self._stop_task is None or self._stop_task.done():
-            self._stop_task = asyncio.create_task(self._stop_later(grace), name="share-server-stop")
+            self._stop_task = asyncio.create_task(self._stop_later(), name="share-server-stop")
 
-    async def _stop_later(self, grace: float) -> None:
+    def _grace_left(self) -> float:
+        return self.ctx.cfg.share_stop_grace_s - (time.monotonic() - self._last_lan_end)
+
+    async def _stop_later(self) -> None:
+        """Stop the server once no share is open and the last one ended at least the grace ago."""
         import asyncio
 
-        await asyncio.sleep(grace)
-        if not self.open_sessions("lan"):  # a new share started meanwhile keeps the server
-            await self._stop_server()
+        while not self.open_sessions("lan"):  # a new share started meanwhile keeps the server
+            left = self._grace_left()
+            if left <= 0:
+                await self._stop_server()
+                return
+            await asyncio.sleep(left)
 
     async def _stop_server(self) -> None:
         import asyncio
@@ -761,15 +772,17 @@ class ShareService:
             return t if t is not None and t.status == "in_progress" else None
 
     def _count_sent(self, sess: ShareSession, key: str, size: int, a: int, b: int,
-                    row: Transfer | None) -> Transfer | None:
+                    row: Transfer | None, ended: int = 0) -> Transfer | None:
         """Record bytes a..b-1 as sent to this device and update the running row (looked up now, so a stream that
         began before the row existed counts too). row is the download that was running when this stream began: once
-        that one has ended, the stream counts for nothing. Returns the row if the whole file has now been sent."""
+        that one has ended, the stream counts for nothing. ended is sess.downloads_ended[key] when the stream began:
+        once a download ended since, the stream may have fed it, so it counts for nothing either. Returns the row if
+        the whole file has now been sent."""
         with self._lock:
             t = sess.transfers.get(key)
             if t is not None and t.status != "in_progress":
                 t = None
-            if row is not None and t is not row:
+            if (row is not None and t is not row) or sess.downloads_ended.get(key, 0) != ended:
                 return None  # a stream of an earlier download
             ranges = sess.sent_ranges[key] = merge_range(sess.sent_ranges.get(key, []), a, b)
             sess.sent_at[key] = time.monotonic()
@@ -786,7 +799,13 @@ class ShareService:
         the last one was sent). Stops if the share is closed, the file is removed from it, or the PC declines the
         device."""
         key = f"send:{peer.id}:{sf.index}"
-        row = self._running_row(sess, key)  # the download this stream belongs to, if one is running
+        with self._lock:  # taken when the request arrives, not when the first chunk is read
+            row = self._running_row(sess, key)  # the download this stream belongs to, if one is running
+            ended = sess.downloads_ended.get(key, 0)
+        return self._iter_file(sess, peer, f, sf, start, end, key, row, ended)
+
+    def _iter_file(self, sess: ShareSession, peer: Peer, f, sf: SharedFile, start: int, end: int, key: str,
+                   row: Transfer | None, ended: int):
         try:
             f.seek(start)
             pos, remaining = start, end - start + 1
@@ -796,18 +815,19 @@ class ShareService:
                     if t is not None:  # closed, removed from the share, or declined: the download ends here
                         self.finish_transfer(sess, t, "cancelled", error="cancelled")
                     return
+                if row is None:  # a stream that began with no download running joins the first one it meets
+                    row = self._running_row(sess, key)
                 try:
                     chunk = f.read(min(DOWNLOAD_CHUNK, remaining))
                 except OSError as e:
                     log.warning("share_read_failed", session_id=sess.id, error=e.__class__.__name__)
-                    t = sess.transfers.get(key)
-                    if t is not None:
-                        self.finish_transfer(sess, t, "failed", error="read_failed")
+                    if row is not None:  # only this stream's own download failed
+                        self.finish_transfer(sess, row, "failed", error="read_failed")
                     return
                 if not chunk:
                     break
                 # counted when handed out, so a resume after a drop lines up with what the device has
-                done = self._count_sent(sess, key, sf.size, pos, pos + len(chunk), row)
+                done = self._count_sent(sess, key, sf.size, pos, pos + len(chunk), row, ended)
                 yield chunk
                 pos += len(chunk)
                 remaining -= len(chunk)
@@ -1146,6 +1166,7 @@ class ShareService:
             if t.key.startswith("send:"):  # a later download from byte 0 starts afresh
                 sess.sent_ranges.pop(t.key, None)
                 sess.sent_at.pop(t.key, None)
+                sess.downloads_ended[t.key] = sess.downloads_ended.get(t.key, 0) + 1
         self.db.execute(
             "UPDATE share_transfers SET status = ?, bytes_done = ?, error = ?, saved_rel_path = COALESCE(?, "
             "saved_rel_path), finished_at = ? WHERE id = ?",

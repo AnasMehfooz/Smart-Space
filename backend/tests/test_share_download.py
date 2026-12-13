@@ -430,3 +430,65 @@ def test_old_probes_dont_count_into_a_new_download(dl, monkeypatch):
     d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=0-999"})
     rows = history(ctx)
     assert len(rows) == 1 and rows[0]["status"] == "in_progress" and sess.transfers[key].bytes_done == 1000
+
+
+def test_a_lone_stream_stops_counting_once_its_download_ended(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    sess = ctx.share.get(s["id"])
+    peer, sf = sess.peers[pid], sess.files[0]
+    half = 512 * 1024
+    lone = _stream(ctx, sess, peer, sf, root, half)  # a Range stream with no download running
+    next(lone)
+    assert d.get(f"/s/{slug}/files/0").content == DATA  # a full download runs and ends while it streams
+    next(lone)  # it joins that download...
+    assert history(ctx)[0]["status"] == "done"
+    b"".join(lone)  # ...and counts for nothing once it ended
+    r = d.get(f"/s/{slug}/files/0", headers={"Range": f"bytes=0-{half + 262144 - 1}"})  # a new partial download
+    assert r.status_code == 206
+    rows = history(ctx)
+    assert len(rows) == 2 and rows[1]["status"] == "in_progress"
+
+
+def test_a_read_error_fails_only_the_streams_own_download(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    sess = ctx.share.get(s["id"])
+    peer, sf = sess.peers[pid], sess.files[0]
+
+    class FailsLater:
+        def __init__(self, f): self.f, self.n = f, 0
+        def seek(self, *x): return self.f.seek(*x)
+        def read(self, n):
+            self.n += 1
+            if self.n > 1:
+                raise OSError("disk")
+            return self.f.read(n)
+        def close(self): self.f.close()
+
+    ctx.share.download_transfer(sess, peer, sf, 0)
+    old = ctx.share.iter_file(sess, peer, FailsLater(ctx.share.open_shared(sess, sf, root / "Report.pdf")), sf, 0,
+                              sf.size - 1)
+    next(old)  # belongs to the first download
+    assert d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=262144-"}).status_code == 206  # which then ends
+    assert history(ctx)[0]["status"] == "done"
+    d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=0-999"})  # a second download is running
+    list(old)  # the old stream's read fails
+    assert history(ctx)[1]["status"] == "in_progress"
+
+
+def test_a_request_made_during_a_download_belongs_to_it(dl):
+    c, ctx, ids, root, events, allowed_device = dl
+    s, slug, d, pid = allowed_device()
+    c.post(f"/api/v1/share/sessions/{s['id']}/peers/{pid}/allow")
+    sess = ctx.share.get(s["id"])
+    peer, sf = sess.peers[pid], sess.files[0]
+    a = _stream(ctx, sess, peer, sf, root, 0)
+    b = _stream(ctx, sess, peer, sf, root, 0)  # arrives while a runs; its first chunk is only read later
+    assert b"".join(a) == DATA and history(ctx)[0]["status"] == "done"
+    assert b"".join(b) == DATA  # sent after that download ended: counts for nothing
+    d.get(f"/s/{slug}/files/0", headers={"Range": "bytes=0-999"})
+    rows = history(ctx)
+    assert len(rows) == 2 and rows[1]["status"] == "in_progress"

@@ -299,3 +299,18 @@ def test_open_pages_learn_the_share_was_stopped(srv):
         except httpx.RemoteProtocolError:
             time.sleep(0.2)
     assert closed
+
+
+def test_the_stop_grace_counts_from_the_last_share(srv):
+    c, ctx, _, _, new_session, _ = srv
+    ctx.cfg.share_stop_grace_s = 3.0
+    s, _ = new_session()
+    assert c.delete(f"/api/v1/share/sessions/{s['id']}").status_code == 204
+    time.sleep(1.0)
+    s2, _ = new_session()  # opened during the first share's grace
+    time.sleep(1.7)
+    assert c.delete(f"/api/v1/share/sessions/{s2['id']}").status_code == 204
+    closed = time.time()
+    while ctx.share.server_running and time.time() - closed < 10:
+        time.sleep(0.05)
+    assert not ctx.share.server_running and time.time() - closed >= 2.5  # the full grace after the second one
