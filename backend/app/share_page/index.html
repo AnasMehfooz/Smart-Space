@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="light">
+<title>Smart Space</title>
+<link rel="stylesheet" href="/s/{{SLUG}}/share.css">
+</head>
+<body>
+<header class="top">
+  <span class="brand">Smart Space</span>
+  <span class="pc" id="pc-name" hidden></span>
+</header>
+
+<main id="app" aria-live="polite">
+  <!-- 0. loading -->
+  <section class="screen" id="s-loading">
+    <div class="spinner" aria-hidden="true"></div>
+    <p class="muted">Connecting to the PC…</p>
+  </section>
+
+  <!-- 1. enter the code -->
+  <section class="screen" id="s-code" hidden>
+    <h1>Enter the code</h1>
+    <p class="muted">It is shown in Smart Space on the PC.</p>
+    <form id="code-form" autocomplete="off" novalidate>
+      <div class="digits" id="digits" role="group" aria-label="6-digit code">
+        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 1" autocomplete="one-time-code">
+        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 2">
+        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 3">
+        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 4">
+        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 5">
+        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 6">
+      </div>
+      <p class="error" id="code-error" role="alert" hidden></p>
+      <button type="submit" class="btn primary" id="code-submit" disabled>Continue</button>
+    </form>
+  </section>
+
+  <!-- 2. waiting for the PC -->
+  <section class="screen" id="s-waiting" hidden>
+    <div class="spinner" aria-hidden="true"></div>
+    <h1>Waiting for the PC</h1>
+    <p id="waiting-text">Check Smart Space on the PC and click Allow.</p>
+  </section>
+
+  <!-- 3. send session: files to download -->
+  <section class="screen" id="s-send" hidden>
+    <h1 id="send-title">Files from the PC</h1>
+    <ul class="files" id="send-list"></ul>
+    <p class="muted" id="send-empty" hidden>No files are shared right now.</p>
+    <button type="button" class="btn primary" id="download-all">Download all</button>
+    <p class="error" id="send-error" role="alert" hidden></p>
+  </section>
+
+  <!-- 4. receive session: send files to the PC -->
+  <section class="screen" id="s-receive" hidden>
+    <h1 id="receive-title">Send files to the PC</h1>
+    <label class="btn pick" id="pick-label">
+      <input type="file" id="pick" multiple>
+      <span>Choose files</span>
+    </label>
+    <ul class="files" id="receive-list"></ul>
+    <p class="muted" id="receive-status" hidden></p>
+    <p class="error" id="receive-error" role="alert" hidden></p>
+    <div class="row">
+      <button type="button" class="btn primary" id="send-btn" hidden>Send</button>
+      <button type="button" class="btn" id="clear-btn" hidden>Clear</button>
+    </div>
+  </section>
+
+  <!-- 5. connection lost -->
+  <section class="screen" id="s-lost" hidden>
+    <div class="spinner" aria-hidden="true"></div>
+    <h1>Connection lost</h1>
+    <p>Trying again… <span class="muted" id="lost-next"></span></p>
+    <p class="muted">Keep this page open. Make sure this device is on the same Wi-Fi as the PC.</p>
+    <p class="muted" id="lost-hint" hidden>If the PC stopped sharing, you can close this page.</p>
+  </section>
+
+  <!-- 6. ended -->
+  <section class="screen" id="s-ended" hidden>
+    <div class="mark" aria-hidden="true">×</div>
+    <h1 id="ended-title">This link has expired</h1>
+    <p class="muted" id="ended-text">Ask for a new share on the PC.</p>
+  </section>
+</main>
+
+<noscript><p class="noscript">This page needs JavaScript.</p></noscript>
+<script src="/s/{{SLUG}}/share.js"></script>
+</body>
+</html>

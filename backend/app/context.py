@@ -27,6 +27,7 @@ from app.services.model_manager import ModelManager
 from app.services.purge import PurgeService
 from app.services.search import SearchService
 from app.services.settings import SettingsService
+from app.services.share import ShareService
 from app.services.summarizer import Summarizer
 from app.services.vectorstore import VectorStore
 from app.services.watcher import WatcherService
@@ -72,6 +73,7 @@ class AppContext:
         self.files = FilesService(self)
         self.chat = ChatService(self)
         self.purge = PurgeService(self)
+        self.share = ShareService(self)
 
     def hardware_cores(self) -> int:
         return psutil.cpu_count(logical=False) or psutil.cpu_count() or 2

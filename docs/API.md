@@ -68,8 +68,9 @@ GET  /models/catalog                 no active embedding model -> onboarding
 | | `POST /chat/sessions/{id}/messages` `{content, filters?}` | SSE stream, below |
 | | `POST /chat/sessions/{id}/stop` | `{stopped}` |
 | privacy | `GET /privacy/overview`, `GET /privacy/audit`, `GET /privacy/export` | |
-| | `POST /privacy/purge` `{scope: index/file/chats/models/everything, file_ids?, confirm: true}` | 400 `CONFIRM_REQUIRED` without confirm → `{items_deleted, bytes_freed}` |
+| | `POST /privacy/purge` `{scope: index/file/chats/shares/models/everything, file_ids?, confirm: true}` (`shares` = the Share and Receive history, never files) | 400 `CONFIRM_REQUIRED` without confirm → `{items_deleted, bytes_freed}` |
 | settings | `GET /settings`, `PUT /settings` (partial) | unknown keys or wrong types → 422 |
+| share | `/share/...` | Share and Receive on the same Wi-Fi, see [Share and Receive](#share-and-receive-same-wi-fi) |
 
 File `status`: `pending | processing | indexed | skipped | error`; `skip_reason`: `unsupported | too_large | empty |
 encrypted | no_text | excluded`; `summary_state`: `none | pending | done | failed`; `kind`: `document | image | other`.
@@ -149,6 +150,64 @@ async function* sse(url, token, body) {
   }
 }
 ```
+
+## Share and Receive (same Wi-Fi)
+
+Send files from this PC to a phone or another PC, or receive files onto this PC, through a browser page on the
+other device. Nothing to install there. Part A is **Same Wi-Fi** (`mode: "lan"`); **Anywhere** is Part B.
+
+How it works: `POST /share/sessions` starts a second, small server on the Wi-Fi (`0.0.0.0:8731`, or a free port if
+8731 is taken; `SS_SHARE_PORT` changes it) and returns a link, a QR link and a 6-digit code. The other device opens
+the link, scans the QR code (unlocked at once) or types the code, and the PC gets `peer_joined`. **Nothing moves
+until the PC user clicks Allow** (send: the device; receive: each `offer`). The share server only listens while a
+Same Wi-Fi session is open and stops 6 s after the last one ends (in those seconds it only tells open share pages
+that their link is over, so they show "Sharing was stopped" rather than "Connection lost"). `/api/v1` itself stays on
+127.0.0.1.
+
+| Method + path | Notes |
+|---|---|
+| `GET /share/network` | `{addresses, preferred, port, connected, pc_name, anywhere: {available, reason}}`. `connected: false` → "Connect this PC to Wi-Fi". `anywhere.reason` is `"not_built"` until Part B |
+| `POST /share/sessions` `{mode: "lan", direction: "send"\|"receive", file_ids?}` | 201 Session. Send needs 1-500 `file_ids` (indexed files in the workspace). 409 `WORKSPACE_NOT_SET`, 400 `NO_NETWORK`, 404 `FILE_NOT_FOUND` (unknown, removed, excluded or gone from disk), 503 `ANYWHERE_UNAVAILABLE` for `mode: "anywhere"` |
+| `GET /share/sessions/{id}` | Session. 404 `SHARE_SESSION_NOT_FOUND`, 410 `SHARE_EXPIRED` |
+| `POST /share/sessions/{id}/files` `{file_ids}` / `DELETE /share/sessions/{id}/files/{file_id}` | add / remove files on a send share → Session |
+| `POST /share/sessions/{id}/peers/{peer_id}/allow` / `.../deny`, optional body `{offer_id}` | 204. Allow also accepts the device's waiting offer; pass the `offer_id` from the `offer` event to accept exactly the files shown (409 `OFFER_CHANGED` if they were already answered). A device can't replace an offer the PC hasn't answered (its page gets 409 `OFFER_PENDING`). Allow re-checks disk space (507 `DISK_FULL`). One device per share: allowing a second → 403 `SHARE_ALREADY_USED`; the other waiting devices are declined. Deny on an allowed receiving device declines only its new offer; on a sending share it also stops a running download |
+| `DELETE /share/sessions/{id}` | 204. Stops the share: running transfers are cancelled, half-received files deleted |
+| `GET /share/transfers?limit&offset&direction=send\|receive&mode=lan\|anywhere` | history, newest first: `{items: [{id, mode, direction, peer_label, file_name, size_bytes, bytes_done, status: in_progress/done/failed/cancelled, saved_rel_path, file_id, error, started_at, finished_at}], total}` |
+| `DELETE /share/transfers` | 204, clears the history (running transfers stay) |
+| `GET /share/events` | SSE, below |
+
+Session: `{id, mode, direction, status: waiting/connected/locked/closed/expired, url, qr_url, code, expires_at,
+files: [{file_id, name, size_bytes}], peers: [{id, label, status: waiting_approval/allowed/denied, connection: "lan"}],
+save_folder}`. Show `url` and `code` as text and `qr_url` as the QR code (it is `url#k=<key>`; the key in the fragment
+is never sent to a server). `label` is the device, e.g. "Pixel 8", "iPhone", "Windows PC".
+
+Timeouts: a link nobody connects to expires 10 minutes after it was made (`session_expired {reason: "link_expired"}`);
+if devices joined but none was allowed, it expires 20 minutes after it was made. A share with an allowed device and no
+activity for 30 minutes closes itself (`reason: "idle"`). 5 wrong codes lock the share
+(`code_locked`, status `locked`): start a new one.
+
+**`GET /share/events`** (every event has `session_id`):
+
+| event | data |
+|---|---|
+| `peer_joined` | `{peer: {id, label, status, connection}}` → "Pixel 8 wants to download 3 files. Allow / Deny" |
+| `offer` | `{peer_id, offer_id, files: [{name, size_bytes}], total_bytes}` → "iPhone wants to send you 5 files (24 MB)" |
+| `transfer_started` | `{transfer_id, file_name, size_bytes, direction, peer_label, mode}` |
+| `transfer_progress` | `{transfer_id, bytes_done, size_bytes}` (≤ 4/s per transfer) |
+| `transfer_paused` | `{transfer_id, bytes_done}`: no bytes for 15 s (the device lost Wi-Fi); it continues by itself |
+| `transfer_done` | `{transfer_id, saved_rel_path?}` (received files: `Received/<name>` in the workspace) |
+| `transfer_failed` | `{transfer_id, error}` (`cancelled` when the share was stopped) |
+| `code_locked` | `{}` |
+| `session_expired` / `session_closed` | `{reason?}` |
+
+Received files go to `<workspace>/Received/` under a safe name (never overwriting: `photo (1).jpg`), keep the
+sender's modified time and are indexed like any other file. The offer is refused with 507 `DISK_FULL` when the
+files plus 1 GB don't fit. Purge scope `shares` deletes the history only.
+
+**Known limit:** Same Wi-Fi traffic is plain HTTP on the local network, not encrypted. Someone on the same network
+who sniffs the traffic could see the files. The frontend should show "Use this on networks you trust, like your home
+Wi-Fi." (Anywhere, Part B, is encrypted.) On first use Windows may ask to allow Smart Space through the firewall;
+if that is blocked the other device can't open the page, while `/share/network` still answers.
 
 ## Settings (defaults)
 
