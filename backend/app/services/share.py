@@ -46,6 +46,52 @@ RECEIVED_DIR = "Received"
 OPEN = ("waiting", "connected", "locked")
 
 
+# Interfaces that are not the Wi-Fi/Ethernet the other device is on (section 7 of the spec).
+VIRTUAL_ADAPTERS = ("vethernet", "virtualbox", "vmware", "wsl", "docker", "hyper-v", "loopback", "bluetooth")
+PRIVATE_NETS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+
+
+def lan_addresses() -> tuple[list[str], str | None]:
+    """The PC's private IPv4 addresses on interfaces that are up (virtual adapters skipped where possible), and the
+    preferred one: the address of the interface with the default route, else the first."""
+    import ipaddress
+
+    import psutil
+
+    nets = [ipaddress.ip_network(n) for n in PRIVATE_NETS]
+    try:
+        stats = psutil.net_if_stats()
+        all_addrs = psutil.net_if_addrs()
+    except (OSError, RuntimeError):
+        return [], None
+    out: list[str] = []
+    for name, addrs in all_addrs.items():
+        if any(v in name.lower() for v in VIRTUAL_ADAPTERS):
+            continue
+        st = stats.get(name)
+        if st is None or not st.isup:
+            continue
+        for a in addrs:
+            if a.family != socket.AF_INET:
+                continue
+            try:
+                ip = ipaddress.ip_address(a.address)
+            except ValueError:
+                continue
+            if any(ip in n for n in nets) and a.address not in out:
+                out.append(a.address)
+    preferred = None
+    try:  # the default-route trick: a UDP "connect" picks the outgoing interface and sends nothing
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            ip = s.getsockname()[0]
+        if ip in out:
+            preferred = ip
+    except OSError:
+        pass
+    return out, preferred or (out[0] if out else None)
+
+
 def _iso(ts: float) -> str:
     return datetime.fromtimestamp(ts, tz=timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -154,6 +200,7 @@ class ShareService:
         self.part_dir = ctx.cfg.tmp_dir / "share"
         self.part_dir.mkdir(parents=True, exist_ok=True)
         self.wrong_code_delay = WRONG_CODE_DELAY_S
+        self.server_port: int | None = None
         self._cleanup_old_parts()
 
     # ---- helpers ----------------------------------------------------------------------------------------
@@ -344,6 +391,100 @@ class ShareService:
                     self._sessions.pop(s.id, None)
                     if self._by_slug.get(s.slug) is s:
                         del self._by_slug[s.slug]
+
+    # ---- network, approval --------------------------------------------------------------------------------
+    @property
+    def port(self) -> int:
+        """The share server's real port while it runs, else the one it will try first."""
+        return self.server_port or self.ctx.cfg.share_port
+
+    def network(self) -> dict[str, Any]:
+        addresses, preferred = lan_addresses()
+        return {"addresses": addresses, "preferred": preferred, "port": self.port, "connected": bool(preferred),
+                "pc_name": self.pc_name, "anywhere": {"available": False, "reason": "not_built"}}
+
+    async def open_session(self, mode: str, direction: str, file_ids: list[int] | None) -> ShareSession:
+        """POST /share/sessions: validate, make the session, start the share server if it isn't running."""
+        if mode == "lan":
+            _, preferred = lan_addresses()
+            if not preferred:
+                raise AppError("NO_NETWORK", "Connect to Wi-Fi to share")
+        else:
+            preferred = None
+        sess = self.create(mode, direction, file_ids, preferred)
+        try:
+            await self.ensure_server()
+        except Exception:
+            self._end(sess, "closed")
+            raise
+        return sess
+
+    async def close_session(self, session_id: str) -> None:
+        self.close(session_id)
+        await self.stop_server_if_idle()
+
+    # ---- share server (replaced by the real LAN server in M3) ---------------------------------------------
+    async def ensure_server(self) -> None:
+        return None
+
+    async def stop_server_if_idle(self) -> None:
+        return None
+
+    async def aclose(self) -> None:
+        for s in self.open_sessions():
+            self._end(s, "closed")
+        await self.stop_server_if_idle()
+
+    def _peer(self, sess: ShareSession, peer_id: str) -> Peer:
+        peer = sess.peers.get(peer_id)
+        if peer is None:
+            raise AppError("NOT_FOUND", "This device isn't part of the share")
+        return peer
+
+    def allow(self, session_id: str, peer_id: str) -> None:
+        """Send: the device may download now. Receive: accept that device's pending offer."""
+        sess = self.get(session_id)
+        if sess.status == "locked":
+            raise AppError("SHARE_LOCKED", "Too many wrong codes. This link is closed.")
+        with self._lock:
+            peer = self._peer(sess, peer_id)
+            if peer.status == "denied":
+                raise AppError("VALIDATION_ERROR", "This device was already declined")
+            other = sess.allowed_peer()
+            if other is not None and other is not peer:
+                raise AppError("SHARE_ALREADY_USED", "Another device is already connected to this share")
+            peer.status = "allowed"
+            for p in sess.peers.values():  # one device per session: the others can't get in anymore
+                if p is not peer and p.status == "waiting_approval":
+                    p.status = "denied"
+            offer = next((o for o in sess.offers.values()
+                          if o.peer_id == peer.id and o.status == "waiting_approval"), None)
+            sess.last_activity = time.time()
+        if offer is not None:
+            self.accept_offer(sess, offer)
+        log.info("share_peer_allowed", session_id=sess.id)
+
+    def deny(self, session_id: str, peer_id: str) -> None:
+        sess = self.get(session_id)
+        with self._lock:
+            peer = self._peer(sess, peer_id)
+            offer = next((o for o in sess.offers.values()
+                          if o.peer_id == peer.id and o.status == "waiting_approval"), None)
+            if offer is not None:
+                offer.status = "denied"
+            if peer.status != "allowed" or offer is None:  # an allowed sender's later offer: only that offer
+                peer.status = "denied"
+            sess.last_activity = time.time()
+        log.info("share_peer_denied", session_id=sess.id)
+
+    def accept_offer(self, sess: ShareSession, offer: Offer) -> None:
+        """Turn an accepted offer into uploads the device can PUT chunks to."""
+        with self._lock:
+            offer.status = "allowed"
+            for f in offer.files:
+                uid = uuid.uuid4().hex
+                sess.uploads[uid] = Upload(uid, offer.peer_id, offer.id, f["name"], f["size"],
+                                           f.get("last_modified_ms"), self.part_dir / f"{uid}.part")
 
     # ---- transfers (history) ----------------------------------------------------------------------------
     def start_transfer(self, sess: ShareSession, key: str, peer: Peer, file_name: str, size: int,

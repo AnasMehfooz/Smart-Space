@@ -483,3 +483,71 @@ class AuditItem(BaseModel):
     items_deleted: int
     bytes_freed: int | None = None
     performed_at: str
+
+
+# ---- share and receive (BE-70 Same Wi-Fi; mode "anywhere" is BE-71) ------------------------------------
+class ShareAnywhereStatus(BaseModel):
+    available: bool
+    reason: str | None = None
+
+
+class ShareNetworkOut(BaseModel):
+    addresses: list[str]
+    preferred: str | None = None
+    port: int
+    connected: bool
+    pc_name: str
+    anywhere: ShareAnywhereStatus
+
+
+class ShareSessionIn(BaseModel):
+    mode: Literal["lan", "anywhere"] = "lan"
+    direction: Literal["send", "receive"]
+    file_ids: list[int] | None = Field(default=None, max_length=500)
+
+
+class ShareFilesIn(BaseModel):
+    file_ids: list[int] = Field(min_length=1, max_length=500)
+
+
+class ShareFileOut(BaseModel):
+    file_id: int
+    name: str
+    size_bytes: int
+
+
+class SharePeerOut(BaseModel):
+    id: str
+    label: str
+    status: Literal["waiting_approval", "allowed", "denied"]
+    connection: Literal["lan", "direct", "relay"] | None = None
+
+
+class ShareSessionOut(BaseModel):
+    id: str
+    mode: Literal["lan", "anywhere"]
+    direction: Literal["send", "receive"]
+    status: Literal["waiting", "connected", "locked", "closed", "expired"]
+    url: str | None = None
+    qr_url: str | None = None
+    code: str | None = None
+    expires_at: str
+    files: list[ShareFileOut]
+    peers: list[SharePeerOut]
+    save_folder: str | None = None
+
+
+class ShareTransferOut(BaseModel):
+    id: int
+    mode: Literal["lan", "anywhere"]
+    direction: Literal["send", "receive"]
+    peer_label: str
+    file_name: str
+    size_bytes: int
+    bytes_done: int
+    status: Literal["in_progress", "done", "failed", "cancelled"]
+    saved_rel_path: str | None = None
+    file_id: int | None = None
+    error: str | None = None
+    started_at: str
+    finished_at: str | None = None

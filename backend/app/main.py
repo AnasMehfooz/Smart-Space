@@ -85,6 +85,10 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         try:
             yield
         finally:
+            try:
+                await ctx.share.aclose()  # end every share and stop the LAN share server
+            except Exception:
+                log.exception("share_shutdown_failed")
             await run_in_threadpool(ctx.shutdown)
 
     app = FastAPI(
