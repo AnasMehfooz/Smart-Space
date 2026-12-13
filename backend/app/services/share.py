@@ -1,0 +1,442 @@
+"""Share and Receive (BE-70 Same Wi-Fi): sessions, peers, offers, uploads, history, and the share server's life.
+
+Sessions live in memory only: codes, keys and cookies are never written to disk, and a backend restart ends every
+session. Only the history of transfers goes into the database (`share_transfers`). The LAN share server
+(app/share_server.py) runs only while at least one Same Wi-Fi session is open.
+
+Never log codes, keys, cookies, tokens, file names or file contents: log the session id, the slug and byte counts.
+"""
+
+from __future__ import annotations
+
+import hmac
+import os
+import secrets
+import socket
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from app.db import utcnow
+from app.errors import AppError
+from app.logging_setup import get_logger
+from app.services.paths import is_within
+
+if TYPE_CHECKING:
+    from app.context import AppContext
+
+log = get_logger("share")
+
+TOPIC = "share"
+LAN_TTL_S = 10 * 60            # a Same Wi-Fi link works for 10 minutes until a device has connected
+IDLE_TTL_S = 30 * 60           # an open session with no activity for 30 minutes closes itself
+TOMBSTONE_S = 60 * 60          # an expired session answers 410 (not 404) for this long
+MAX_CODE_ATTEMPTS = 5          # wrong codes (or keys) per session, then the session is locked
+WRONG_CODE_DELAY_S = 1.0       # per-IP delay after each wrong code
+MAX_FILES_PER_SESSION = 500
+MAX_PEERS_PER_SESSION = 20     # devices that may sit in "waiting for the PC" at the same time
+SLUG_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # no 0/o, 1/l/i: the link is typed on another PC
+LAN_SLUG_LEN = 4
+RECEIVED_DIR = "Received"
+
+OPEN = ("waiting", "connected", "locked")
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+@dataclass
+class SharedFile:
+    """A file picked for a send session: a snapshot taken when it was added (re-checked before every download)."""
+    index: int
+    file_id: int
+    rel_path: str
+    name: str
+    size: int
+    mtime_ns: int
+
+
+@dataclass
+class Peer:
+    id: str
+    label: str
+    ip: str | None
+    cookie: str | None = None
+    resume_token: str | None = None
+    connection: str | None = "lan"
+    status: str = "waiting_approval"   # waiting_approval | allowed | denied
+
+
+@dataclass
+class Offer:
+    """Receive: the files a device wants to send. The PC user accepts (allow) or declines (deny) it."""
+    id: str
+    peer_id: str
+    files: list[dict[str, Any]]        # {name (safe), size, last_modified_ms}
+    total_bytes: int
+    status: str = "waiting_approval"   # waiting_approval | allowed | denied
+
+
+@dataclass
+class Upload:
+    id: str
+    peer_id: str
+    offer_id: str
+    name: str                          # already a safe name
+    size: int
+    last_modified_ms: int | None
+    part_path: Path
+    received: int = 0
+    status: str = "waiting"            # waiting | uploading | done | failed | cancelled
+    saved_rel_path: str | None = None
+    transfer_id: int | None = None
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+
+
+@dataclass
+class Transfer:
+    """One row of share_transfers while it runs (progress is kept here, the row is updated at the end)."""
+    id: int
+    session_id: str
+    peer_id: str
+    direction: str
+    size: int
+    bytes_done: int = 0
+    status: str = "in_progress"
+    last_bytes_at: float = field(default_factory=time.monotonic)
+    last_emit: float = 0.0
+    paused: bool = False
+
+
+@dataclass
+class ShareSession:
+    id: str
+    mode: str                          # lan | anywhere
+    direction: str                     # send | receive
+    slug: str
+    key: str
+    code: str | None
+    host: str | None                   # the PC's address on the Wi-Fi when the session was made
+    created_at: float
+    expires_at: float
+    files: dict[int, SharedFile] = field(default_factory=dict)   # by stable index (indices are never reused)
+    next_index: int = 0
+    failed_code_attempts: int = 0
+    status: str = "waiting"            # waiting | connected | locked | closed | expired
+    peers: dict[str, Peer] = field(default_factory=dict)
+    offers: dict[str, Offer] = field(default_factory=dict)
+    uploads: dict[str, Upload] = field(default_factory=dict)
+    transfers: dict[str, Transfer] = field(default_factory=dict)  # key: "send:<peer>:<index>" or "recv:<upload>"
+    last_activity: float = field(default_factory=time.time)
+    ended_at: float | None = None
+
+    @property
+    def is_open(self) -> bool:
+        return self.status in OPEN
+
+    def allowed_peer(self) -> Peer | None:
+        return next((p for p in self.peers.values() if p.status == "allowed"), None)
+
+
+class ShareService:
+    def __init__(self, ctx: "AppContext"):
+        self.ctx = ctx
+        self.db = ctx.db
+        self._lock = threading.RLock()
+        self._sessions: dict[str, ShareSession] = {}   # open sessions + expired tombstones
+        self._by_slug: dict[str, ShareSession] = {}
+        self.pc_name = socket.gethostname() or "this PC"
+        self.part_dir = ctx.cfg.tmp_dir / "share"
+        self.part_dir.mkdir(parents=True, exist_ok=True)
+        self.wrong_code_delay = WRONG_CODE_DELAY_S
+        self._cleanup_old_parts()
+
+    # ---- helpers ----------------------------------------------------------------------------------------
+    def emit(self, sess: ShareSession, event: str, **data: Any) -> None:
+        self.ctx.bus.publish(TOPIC, event, {"session_id": sess.id, **data})
+
+    def _new_slug(self, length: int) -> str:
+        while True:
+            slug = "".join(secrets.choice(SLUG_ALPHABET) for _ in range(length))
+            if slug not in self._by_slug:
+                return slug
+
+    def _cleanup_old_parts(self, max_age_s: float = 24 * 3600) -> None:
+        """On start: unfinished uploads from earlier runs (their sessions are gone) older than a day."""
+        from app.services.purge import safe_unlink
+
+        now = time.time()
+        for p in self.part_dir.glob("*.part"):
+            try:
+                if now - p.stat().st_mtime > max_age_s:
+                    safe_unlink(self.ctx, p)
+            except (OSError, PermissionError):
+                pass
+
+    # ---- files ------------------------------------------------------------------------------------------
+    def _snapshot(self, sess: ShareSession, file_ids: list[int]) -> list[SharedFile]:
+        """Check each id is a file of the workspace (known, on disk, inside the root, not excluded) and take a
+        snapshot of its size and mtime. Anything else is FILE_NOT_FOUND."""
+        root = self.ctx.workspace.require_root()
+        matcher = self.ctx.workspace.matcher()
+        out: list[SharedFile] = []
+        seen = {f.file_id for f in sess.files.values()}
+        for fid in file_ids:
+            fid = int(fid)
+            if fid in seen:
+                continue
+            seen.add(fid)
+            row = self.db.query_one("SELECT id, rel_path, name, status FROM files WHERE id = ?", (fid,))
+            if row is None or row["status"] == "deleted" or matcher.matches(row["rel_path"]):
+                raise AppError("FILE_NOT_FOUND", f"File {fid} does not exist", details={"file_id": fid})
+            st = self.check_file(row["rel_path"])
+            if st is None:
+                raise AppError("FILE_NOT_FOUND", f"File {fid} is no longer on disk", details={"file_id": fid})
+            out.append(SharedFile(-1, fid, row["rel_path"], row["name"], st.st_size, st.st_mtime_ns))
+        if len(sess.files) + len(out) > MAX_FILES_PER_SESSION:
+            raise AppError("VALIDATION_ERROR", f"At most {MAX_FILES_PER_SESSION} files per share")
+        return out
+
+    def check_file(self, rel_path: str) -> os.stat_result | None:
+        """stat() of a workspace file if it is still a regular file inside the root (symlinks resolved) and not in
+        the app's own data folder; else None."""
+        root = self.ctx.workspace.root()
+        if root is None:
+            return None
+        try:
+            root_r = root.resolve()
+            path = (root_r / rel_path).resolve()
+            if not path.is_relative_to(root_r) or is_within(path, self.ctx.cfg.data_dir):
+                return None
+            if not path.is_file():
+                return None
+            return path.stat()
+        except (OSError, RuntimeError, ValueError):
+            return None
+
+    def resolve_file(self, rel_path: str) -> Path:
+        return (self.ctx.workspace.require_root().resolve() / rel_path).resolve()
+
+    # ---- sessions ---------------------------------------------------------------------------------------
+    def create(self, mode: str, direction: str, file_ids: list[int] | None, host: str | None) -> ShareSession:
+        """Make a session in memory (the caller starts the share server). Validates everything first."""
+        if mode != "lan":
+            raise AppError("ANYWHERE_UNAVAILABLE", "Anywhere sharing isn't available yet", details={"mode": mode})
+        if direction not in ("send", "receive"):
+            raise AppError("VALIDATION_ERROR", "direction must be 'send' or 'receive'")
+        self.ctx.workspace.require_root()
+        if direction == "send" and not file_ids:
+            raise AppError("VALIDATION_ERROR", "Pick at least one file to share")
+        if direction == "receive" and file_ids:
+            raise AppError("VALIDATION_ERROR", "A receive session has no files")
+        now = time.time()
+        with self._lock:
+            sess = ShareSession(
+                id=uuid.uuid4().hex, mode=mode, direction=direction, slug=self._new_slug(LAN_SLUG_LEN),
+                key=secrets.token_urlsafe(18), code=f"{secrets.randbelow(10**6):06d}", host=host,
+                created_at=now, expires_at=now + LAN_TTL_S)
+            for sf in self._snapshot(sess, list(file_ids or [])):
+                sf.index = sess.next_index
+                sess.next_index += 1
+                sess.files[sf.index] = sf
+            self._sessions[sess.id] = sess
+            self._by_slug[sess.slug] = sess
+        log.info("share_session_created", session_id=sess.id, slug=sess.slug, mode=mode, direction=direction,
+                 files=len(sess.files))
+        return sess
+
+    def get(self, session_id: str) -> ShareSession:
+        """For the main API: an open session, else SHARE_SESSION_NOT_FOUND (404) or SHARE_EXPIRED (410)."""
+        self.sweep()
+        with self._lock:
+            sess = self._sessions.get(session_id)
+        if sess is None or sess.status == "closed":
+            raise AppError("SHARE_SESSION_NOT_FOUND", "This share doesn't exist (anymore)")
+        if sess.status == "expired":
+            raise AppError("SHARE_EXPIRED", "This share has expired")
+        return sess
+
+    def open_sessions(self, mode: str | None = None) -> list[ShareSession]:
+        with self._lock:
+            return [s for s in self._sessions.values() if s.is_open and (mode is None or s.mode == mode)]
+
+    def add_files(self, session_id: str, file_ids: list[int]) -> ShareSession:
+        sess = self.get(session_id)
+        if sess.direction != "send":
+            raise AppError("VALIDATION_ERROR", "Files can only be added to a send session")
+        if not file_ids:
+            raise AppError("VALIDATION_ERROR", "file_ids is empty")
+        with self._lock:
+            for sf in self._snapshot(sess, file_ids):
+                sf.index = sess.next_index
+                sess.next_index += 1
+                sess.files[sf.index] = sf
+            sess.last_activity = time.time()
+        return sess
+
+    def remove_file(self, session_id: str, file_id: int) -> ShareSession:
+        sess = self.get(session_id)
+        if sess.direction != "send":
+            raise AppError("VALIDATION_ERROR", "Files can only be removed from a send session")
+        with self._lock:
+            hit = [i for i, f in sess.files.items() if f.file_id == file_id]
+            if not hit:
+                raise AppError("FILE_NOT_FOUND", f"File {file_id} is not in this share", details={"file_id": file_id})
+            for i in hit:
+                del sess.files[i]
+        return sess
+
+    def close(self, session_id: str) -> None:
+        """DELETE /share/sessions/{id}: the "Done" or "Cancel" button."""
+        with self._lock:
+            sess = self._sessions.get(session_id)
+        if sess is None or sess.status == "closed":
+            raise AppError("SHARE_SESSION_NOT_FOUND", "This share doesn't exist (anymore)")
+        self._end(sess, "closed")
+
+    def _end(self, sess: ShareSession, status: str, reason: str | None = None) -> None:
+        """Close or expire: cancel running transfers, delete unfinished .part files, tell the app."""
+        from app.services.purge import safe_unlink
+
+        with self._lock:
+            if not sess.is_open:
+                return
+            sess.status = status
+            sess.ended_at = time.time()
+            if status == "closed":
+                self._sessions.pop(sess.id, None)
+                if self._by_slug.get(sess.slug) is sess:
+                    del self._by_slug[sess.slug]
+            transfers = [t for t in sess.transfers.values() if t.status == "in_progress"]
+            uploads = [u for u in sess.uploads.values() if u.status not in ("done",)]
+        for t in transfers:
+            self.finish_transfer(sess, t, "cancelled", error="cancelled")
+        for u in uploads:
+            with u.lock:
+                if u.status != "done":
+                    u.status = "cancelled"
+                try:
+                    safe_unlink(self.ctx, u.part_path)
+                except (OSError, PermissionError):
+                    log.warning("share_part_delete_failed", session_id=sess.id)
+        self.emit(sess, "session_closed" if status == "closed" else "session_expired",
+                  **({"reason": reason} if reason else {}))
+        log.info("share_session_ended", session_id=sess.id, slug=sess.slug, status=status, reason=reason)
+
+    def sweep(self, now: float | None = None) -> None:
+        """Expire links nobody used in time, close idle sessions and forget old tombstones. Cheap: called on every
+        lookup and by the share server's background task."""
+        now = time.time() if now is None else now
+        with self._lock:
+            sessions = list(self._sessions.values())
+        for s in sessions:
+            if s.status in ("waiting", "locked") and now >= s.expires_at:
+                self._end(s, "expired", "link_expired")
+            elif s.status == "connected" and now - s.last_activity >= IDLE_TTL_S:
+                self._end(s, "expired", "idle")
+            elif s.status == "expired" and s.ended_at is not None and now - s.ended_at >= TOMBSTONE_S:
+                with self._lock:
+                    self._sessions.pop(s.id, None)
+                    if self._by_slug.get(s.slug) is s:
+                        del self._by_slug[s.slug]
+
+    # ---- transfers (history) ----------------------------------------------------------------------------
+    def start_transfer(self, sess: ShareSession, key: str, peer: Peer, file_name: str, size: int,
+                       file_id: int | None = None) -> Transfer:
+        """Insert an in_progress history row and tell the app (transfer_started)."""
+        with self.db.write() as conn:
+            cur = conn.execute(
+                "INSERT INTO share_transfers (mode, direction, peer_label, file_name, size_bytes, bytes_done, status, "
+                "file_id, started_at) VALUES (?, ?, ?, ?, ?, 0, 'in_progress', ?, ?)",
+                (sess.mode, sess.direction, peer.label, file_name, size, file_id, utcnow()))
+            tid = int(cur.lastrowid)
+        t = Transfer(tid, sess.id, peer.id, sess.direction, size)
+        with self._lock:
+            sess.transfers[key] = t
+        self.emit(sess, "transfer_started", transfer_id=tid, file_name=file_name, size_bytes=size,
+                  direction=sess.direction, peer_label=peer.label, mode=sess.mode)
+        return t
+
+    def progress(self, sess: ShareSession, t: Transfer, bytes_done: int, force: bool = False) -> None:
+        """Record progress; at most ~4 transfer_progress events per second per transfer."""
+        now = time.monotonic()
+        t.bytes_done = max(t.bytes_done, bytes_done)
+        t.last_bytes_at = now
+        t.paused = False
+        sess.last_activity = time.time()
+        if force or now - t.last_emit >= 0.25:
+            t.last_emit = now
+            self.emit(sess, "transfer_progress", transfer_id=t.id, bytes_done=t.bytes_done, size_bytes=t.size)
+
+    def finish_transfer(self, sess: ShareSession, t: Transfer, status: str, error: str | None = None,
+                        saved_rel_path: str | None = None) -> None:
+        with self._lock:
+            if t.status != "in_progress":
+                return
+            t.status = status
+        self.db.execute(
+            "UPDATE share_transfers SET status = ?, bytes_done = ?, error = ?, saved_rel_path = COALESCE(?, "
+            "saved_rel_path), finished_at = ? WHERE id = ?",
+            (status, t.bytes_done, error, saved_rel_path, utcnow(), t.id))
+        if status == "done":
+            self.emit(sess, "transfer_done", transfer_id=t.id,
+                      **({"saved_rel_path": saved_rel_path} if saved_rel_path else {}))
+        else:
+            self.emit(sess, "transfer_failed", transfer_id=t.id, error=error or status)
+        log.info("share_transfer_ended", session_id=sess.id, transfer_id=t.id, status=status,
+                 bytes_done=t.bytes_done, size_bytes=t.size)
+
+    def check_paused(self, stall_s: float = 15.0) -> None:
+        """transfer_paused when a running transfer got no bytes for 15 s (the device lost the connection)."""
+        now = time.monotonic()
+        for s in self.open_sessions():
+            for t in list(s.transfers.values()):
+                if t.status == "in_progress" and not t.paused and now - t.last_bytes_at >= stall_s:
+                    t.paused = True
+                    self.emit(s, "transfer_paused", transfer_id=t.id, bytes_done=t.bytes_done)
+
+    def transfers(self, limit: int, offset: int, direction: str | None, mode: str | None) -> dict[str, Any]:
+        where, params = [], []
+        if direction:
+            where.append("direction = ?")
+            params.append(direction)
+        if mode:
+            where.append("mode = ?")
+            params.append(mode)
+        sql_where = ("WHERE " + " AND ".join(where)) if where else ""
+        total = self.db.scalar(f"SELECT COUNT(*) FROM share_transfers {sql_where}", params) or 0
+        rows = self.db.query(f"SELECT * FROM share_transfers {sql_where} ORDER BY started_at DESC, id DESC "
+                             f"LIMIT ? OFFSET ?", [*params, limit, offset])
+        return {"items": [dict(r) for r in rows], "total": total, "limit": limit, "offset": offset}
+
+    def clear_transfers(self) -> int:
+        """DELETE /share/transfers: the history only (never files); rows of running transfers stay."""
+        return self.db.execute("DELETE FROM share_transfers WHERE status != 'in_progress'").rowcount
+
+    # ---- output -----------------------------------------------------------------------------------------
+    def session_out(self, sess: ShareSession, port: int | None) -> dict[str, Any]:
+        url = f"http://{sess.host}:{port}/s/{sess.slug}" if sess.host and port else None
+        with self._lock:
+            files = [{"file_id": f.file_id, "name": f.name, "size_bytes": f.size} for f in sess.files.values()]
+            peers = [{"id": p.id, "label": p.label, "status": p.status, "connection": p.connection}
+                     for p in sess.peers.values()]
+        return {
+            "id": sess.id, "mode": sess.mode, "direction": sess.direction, "status": sess.status,
+            "url": url, "qr_url": f"{url}#k={sess.key}" if url else None, "code": sess.code,
+            "expires_at": _iso(sess.expires_at), "files": files, "peers": peers,
+            "save_folder": RECEIVED_DIR if sess.direction == "receive" else None,
+        }
+
+    def check_code(self, sess: ShareSession, code: str | None, key: str | None) -> bool:
+        """Constant-time check of the 6-digit code or the QR key."""
+        ok = False
+        if key:
+            ok = hmac.compare_digest(key.encode(), sess.key.encode())
+        elif code and sess.code:
+            ok = hmac.compare_digest("".join(code.split()).encode(), sess.code.encode())
+        return ok

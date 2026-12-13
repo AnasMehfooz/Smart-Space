@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 log = get_logger("purge")
 
-SCOPES = ("index", "file", "chats", "models", "everything")
+SCOPES = ("index", "file", "chats", "shares", "models", "everything")
 
 
 def _assert_deletable(ctx: "AppContext", path: Path | str) -> Path:
@@ -122,6 +122,8 @@ class PurgeService:
             items, freed = self._purge_files(list(file_ids or []))
         elif scope == "chats":
             items, freed = self._purge_chats()
+        elif scope == "shares":
+            items, freed = self._purge_shares()
         elif scope == "models":
             items, freed = self._purge_models()
         else:
@@ -193,6 +195,14 @@ class PurgeService:
         self.db.vacuum()
         return n_sessions + n_msgs, max(0, before - self.db.size_bytes())
 
+    def _purge_shares(self) -> tuple[int, int]:
+        """The Share and Receive history (never the shared or received files themselves)."""
+        before = self.db.size_bytes()
+        with self.db.write() as conn:
+            n = conn.execute("DELETE FROM share_transfers").rowcount
+        self.db.vacuum()
+        return n, max(0, before - self.db.size_bytes())
+
     def _purge_models(self) -> tuple[int, int]:
         self.ctx.llm.stop()
         for m in self.ctx.catalog.models.values():
@@ -227,6 +237,8 @@ class PurgeService:
 
     def _purge_everything(self) -> tuple[int, int]:
         items, freed = self._purge_chats()
+        i1, f1 = self._purge_shares()
+        items, freed = items + i1, freed + f1
         i2, f2 = self._purge_models()
         i3, f3 = self.unlink_workspace()
         tmp_freed = 0

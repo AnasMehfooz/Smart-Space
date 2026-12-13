@@ -471,7 +471,7 @@ class PrivacyOverviewOut(BaseModel):
 
 
 class PurgeIn(BaseModel):
-    scope: Literal["index", "file", "chats", "models", "everything"]
+    scope: Literal["index", "file", "chats", "shares", "models", "everything"]
     file_ids: list[int] = Field(default_factory=list)
     confirm: bool = False
 

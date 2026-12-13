@@ -68,6 +68,10 @@ class Config:
     llm_external_url: str | None = None
     token_generated: bool = False
     console_log: bool = True
+    # Share and Receive, Same Wi-Fi: the LAN share server (only runs while a share is open). A stable port keeps
+    # the Windows firewall rule predictable; if it is busy a free one is used.
+    share_port: int = 8731
+    share_host: str = "0.0.0.0"
     extra: dict = field(default_factory=dict)
 
     @property
@@ -135,6 +139,8 @@ def load_config(**overrides) -> Config:
         "llama_server_path": Path(llama_server) if llama_server else None,
         "llm_external_url": env.get("SS_LLM_EXTERNAL_URL") or None,
         "token_generated": generated,
+        "share_port": int(env.get("SS_SHARE_PORT") or 8731),
+        "share_host": env.get("SS_SHARE_HOST") or "0.0.0.0",
     }
     values.update(overrides)
     return Config(**values)
