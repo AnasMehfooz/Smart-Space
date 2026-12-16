@@ -7,16 +7,17 @@ import { BusyProvider, DrawerProvider, go, LiveProvider, useRoute } from "./stor
 import Header from "./components/Header";
 import FilePanel from "./components/FilePanel";
 import Toasts from "./components/Toasts";
-import { CloseDialog, ShowFileListener } from "./components/ShellBridge";
-import { MiniOrb, Segmented, Spinner } from "./components/ui";
+import { ShowFileListener } from "./components/ShellBridge";
+import { MiniOrb, Spinner } from "./components/ui";
 import Onboarding from "./pages/Onboarding";
 import Home from "./pages/Home";
 import Search from "./pages/Search";
 import Chat from "./pages/Chat";
-import Privacy from "./pages/Privacy";
+import Settings from "./pages/Settings";
 import Share from "./pages/Share";
 
-const PAGES = { home: Home, search: Search, chat: Chat, share: Share, privacy: Privacy };
+// "privacy" is the old name of Settings (its privacy part is the last section there)
+const PAGES = { home: Home, search: Search, chat: Chat, share: Share, settings: Settings, privacy: Settings };
 
 export default function App() {
   const route = useRoute();
@@ -37,7 +38,6 @@ export default function App() {
         </LiveProvider>
       )}
       <Toasts />
-      <CloseDialog />
     </>
   );
 }
@@ -80,7 +80,7 @@ function Shell({ route }) {
     );
   }
 
-  const page = PAGES[route.page] ? route.page : "home";
+  const page = route.page === "privacy" ? "settings" : PAGES[route.page] ? route.page : "home";
   const Page = PAGES[page];
   return (
     <>
@@ -104,12 +104,9 @@ function Shell({ route }) {
 }
 
 function Offline() {
-  const { t, lang, setLang } = useI18n();
+  const { t } = useI18n();
   return (
     <div className="offline">
-      <div className="offline-lang">
-        <Segmented id="lang-off" small value={lang} onChange={setLang} options={[["en", "EN"], ["de", "DE"]]} />
-      </div>
       <motion.div className="offline-card" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.8, ease: [0.22, 1, 0.36, 1] }}>
         <motion.div animate={{ y: [0, -8, 0] }} transition={{ duration: 5, repeat: Infinity, ease: "easeInOut" }}>
           <MiniOrb size={88} className="dim" />

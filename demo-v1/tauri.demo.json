@@ -4,7 +4,7 @@
                                 {
                                     "width":  1280,
                                     "height":  840,
-                                    "backgroundColor":  "#ffffff",
+                                    "backgroundColor":  "#202020",
                                     "minWidth":  900,
                                     "label":  "main",
                                     "visible":  true,
@@ -18,7 +18,7 @@
                   "devUrl":  "http://localhost:5173",
                   "beforeDevCommand":  {
                                            "script":  "npm run dev",
-                                           "cwd":  "C:\\Users\\anasm\\Desktop\\Software Engineering Project\\demo-v1",
+                                           "cwd":  "V:\\Code\\New folder\\Smart-Space-v2\\demo-v1",
                                            "wait":  false
                                        }
               }

@@ -123,14 +123,13 @@ pub fn shortcut_plugin() -> tauri::plugin::TauriPlugin<Wry> {
         .build()
 }
 
-/// Window events. Closing the main window is decided by the app: it asks once whether to keep running in the
-/// tray (so quick search and folder watching keep working) or quit, then remembers the answer and calls
-/// `hide_main` or `quit_app`. The widget hides as soon as it loses focus.
+/// Window events. Closing the main window always hides it to the tray, so quick search and folder watching keep
+/// working; "Quit Smart Space" in the tray menu really quits. The widget hides as soon as it loses focus.
 pub fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
     match (window.label(), event) {
         (MAIN, tauri::WindowEvent::CloseRequested { api, .. }) => {
             api.prevent_close();
-            let _ = window.emit_to(MAIN, "close-requested", ());
+            hide_main(window.app_handle());
         }
         (QUICK, tauri::WindowEvent::Focused(false)) => {
             let _ = window.hide();

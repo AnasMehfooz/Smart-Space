@@ -10,8 +10,10 @@ param([switch]$Fresh)
 $Demo = $PSScriptRoot
 $Root = Split-Path -Parent $Demo
 $Shell = Join-Path $Root "frontend"
-# The main checkout is on Testing, which has the backend fixes plus Share on the same Wi-Fi (2026-12-13).
-$Backend = Join-Path $Root "backend"
+# The backend of the main checkout (..\Smart-Space): Testing up to Share Anywhere M13 plus the encrypted share
+# for Same Wi-Fi and Anywhere (PC + Cloudflare quick tunnel, 2026-12-16). Its bin\ holds cloudflared.exe.
+$Backend = Join-Path (Split-Path -Parent $Root) "Smart-Space\backend"
+if (-not (Test-Path (Join-Path $Backend "app"))) { $Backend = Join-Path $Root "backend" }
 
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 $env:SS_BACKEND_DIR = $Backend
@@ -37,7 +39,10 @@ Write-Host "Data folder:  $env:SS_DATA_DIR"
 
 if (-not (Test-Path (Join-Path $Demo "node_modules"))) { Push-Location $Demo; npm install; Pop-Location }
 
-# Load this frontend into the shell (dev server on port 5173) in a white window; the shell's own files stay as they are.
+# Load this frontend into the shell (dev server on port 5173); the shell's own files stay as they are.
+# The window starts in the Windows background colour (light or dark), so it does not flash before the app paints.
+$Light = (Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" -ErrorAction SilentlyContinue).AppsUseLightTheme
+$Background = if ($Light -eq 0) { "#202020" } else { "#f3f3f3" }
 $Config = @{
   build = @{
     beforeDevCommand = @{ script = "npm run dev"; cwd = $Demo; wait = $false }
@@ -48,7 +53,7 @@ $Config = @{
     # its own main window starts hidden, this one is shown right away.
     windows = @(@{
       label = "main"; title = "Smart Space"; width = 1280; height = 840; minWidth = 900; minHeight = 600
-      backgroundColor = "#ffffff"; center = $true; visible = $true
+      backgroundColor = $Background; center = $true; visible = $true
     })
   }
 }

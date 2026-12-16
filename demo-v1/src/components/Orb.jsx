@@ -1,20 +1,22 @@
 // The 3D hero: an iridescent core (your space) with your files orbiting it as little paper cards.
 // It swirls faster while you type, while Smart Space reads files, or while it answers.
-import { useMemo, useRef } from "react";
+// Its colours are the Windows accent shades, so it changes with Settings > Personalization > Colors.
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { ContactShadows, Environment, Lightformer, MeshDistortMaterial, RoundedBox } from "@react-three/drei";
 import * as THREE from "three";
+import { palette } from "../theme";
 
-const TINTS = ["#5b7cff", "#a66bff", "#ff6bb5", "#ffa04d", "#22b8a0", "#4fb6ff"];
+const tintsOf = (p) => [p.base, p.light1, p.dark1, p.light2, p.base, p.light1];
 
-/** Pastel iridescent band (blue → violet → pink → peach → sky) that fades to white at the poles. */
-function iridescentTexture() {
+/** A band of accent shades that fades to white at the poles. */
+function iridescentTexture(p) {
   const c = document.createElement("canvas");
   c.width = 1024;
   c.height = 512;
   const g = c.getContext("2d");
   const h = g.createLinearGradient(0, 0, 1024, 0);
-  const stops = ["#6f8cff", "#a982ff", "#ff7fc8", "#ffab7a", "#7fd2ff", "#6f8cff"];
+  const stops = [p.light2, p.light1, p.light3, p.base, p.light2, p.light2];
   stops.forEach((s, i) => h.addColorStop(i / (stops.length - 1), s));
   g.fillStyle = h;
   g.fillRect(0, 0, 1024, 512);
@@ -32,10 +34,10 @@ function iridescentTexture() {
   return tex;
 }
 
-function Core({ active, calm }) {
+function Core({ active, calm, colors }) {
   const mesh = useRef();
   const mat = useRef();
-  const tex = useMemo(iridescentTexture, []);
+  const tex = useMemo(() => iridescentTexture(colors), [colors]);
   useFrame((state, dt) => {
     const k = calm ? 0 : 1;
     mesh.current.rotation.y += dt * 0.18 * k;
@@ -98,7 +100,7 @@ function Card({ tint, phase, calm }) {
   );
 }
 
-function Ring({ count, active, calm }) {
+function Ring({ count, active, calm, colors }) {
   const spin = useRef();
   const speed = useRef(0.12);
   const items = useMemo(
@@ -106,9 +108,9 @@ function Ring({ count, active, calm }) {
       Array.from({ length: count }, (_, i) => {
         const a = (i / count) * Math.PI * 2;
         const r = 2.15 + (i % 3) * 0.14;
-        return { a, r, tint: TINTS[i % TINTS.length], phase: i * 1.7 };
+        return { a, r, tint: tintsOf(colors)[i % 6], phase: i * 1.7 };
       }),
-    [count],
+    [count, colors],
   );
   useFrame((_, dt) => {
     if (calm) return;
@@ -142,6 +144,12 @@ function Rig({ children, calm }) {
 
 export default function Orb({ files = 10, active = false, calm = false, onReady, fallback = null }) {
   const count = Math.max(6, Math.min(16, files || 0));
+  const [colors, setColors] = useState(palette);
+  useEffect(() => {
+    const update = () => setColors(palette());
+    window.addEventListener("system-theme", update);
+    return () => window.removeEventListener("system-theme", update);
+  }, []);
   return (
     <Canvas
       className="orb-canvas"
@@ -156,17 +164,17 @@ export default function Orb({ files = 10, active = false, calm = false, onReady,
     >
       <ambientLight intensity={0.6} />
       <directionalLight position={[2, 5, 5]} intensity={1.6} />
-      <directionalLight position={[-4, -2, 3]} intensity={0.5} color="#cfd6ff" />
+      <directionalLight position={[-4, -2, 3]} intensity={0.5} color={colors.light3} />
       <Rig calm={calm}>
-        <Core active={active} calm={calm} />
-        <Ring count={count} active={active} calm={calm} />
+        <Core active={active} calm={calm} colors={colors} />
+        <Ring count={count} active={active} calm={calm} colors={colors} />
       </Rig>
       <ContactShadows position={[0, -2.05, 0]} opacity={0.22} scale={10} blur={2.8} far={4.5} resolution={512} color="#1b1f3a" />
       <Environment resolution={256} frames={1}>
         <color attach="background" args={["#f6f5fb"]} />
         <Lightformer form="rect" intensity={2} position={[0, 5, -3]} scale={[12, 3, 1]} color="#ffffff" />
-        <Lightformer form="rect" intensity={1.2} position={[-5, 0, 1]} rotation-y={Math.PI / 2} scale={[8, 6, 1]} color="#8aa2ff" />
-        <Lightformer form="rect" intensity={1.2} position={[5, 0, 1]} rotation-y={-Math.PI / 2} scale={[8, 6, 1]} color="#ff8fcf" />
+        <Lightformer form="rect" intensity={1.2} position={[-5, 0, 1]} rotation-y={Math.PI / 2} scale={[8, 6, 1]} color={colors.light2} />
+        <Lightformer form="rect" intensity={1.2} position={[5, 0, 1]} rotation-y={-Math.PI / 2} scale={[8, 6, 1]} color={colors.light1} />
         <Lightformer form="ring" intensity={3} position={[1.5, 2, 6]} scale={1.6} color="#ffffff" />
       </Environment>
     </Canvas>

@@ -1,13 +1,12 @@
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { motion } from "motion/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUp, Plus, Square, Trash2, TriangleAlert } from "lucide-react";
 import { api, sse } from "../api";
 import { useI18n } from "../i18n";
 import { parseAnswer } from "../answerFormat";
 import { go, useBusy, useDrawer, useToast } from "../store";
-import OrbStage from "../components/OrbStage";
-import { ease, FileTile, MiniOrb, Reveal, spring } from "../components/ui";
+import { FileTile, MiniOrb, spring } from "../components/ui";
 
 const fromServer = (m) => ({ key: `s${m.id}`, role: m.role, content: m.content, citations: m.citations || [], files: [], streaming: false });
 
@@ -126,14 +125,9 @@ export default function Ask({ route }) {
         </div>
         {list.length === 0 && <div className="muted small" style={{ padding: "0 10px" }}>{t("ask.noHistory")}</div>}
         <div className="ask-list">
-          <AnimatePresence initial={false}>
-            {list.map((s) => (
-              <motion.div
+          {list.map((s) => (
+              <div
                 key={s.id}
-                layout
-                initial={{ opacity: 0, x: -10 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, height: 0, marginTop: 0 }}
                 className={`session ${s.id === sessionId ? "on" : ""}`}
                 onClick={() => go("chat", s.id)}
               >
@@ -149,9 +143,8 @@ export default function Ask({ route }) {
                 >
                   <Trash2 size={13} />
                 </button>
-              </motion.div>
+              </div>
             ))}
-          </AnimatePresence>
         </div>
       </aside>
 
@@ -178,27 +171,26 @@ function Welcome({ onPick }) {
   const items = ["ask.s1", "ask.s2", "ask.s3", "ask.s4"].map((k) => t(k));
   return (
     <div className="welcome">
-      <OrbStage files={8} height={250} className="small" />
       <h1 className="display sm">
-        <Reveal text={t("ask.title1")} /> <Reveal text={t("ask.title2")} className="serif iri-text" delay={0.15} />
+        {t("ask.title1")} <span className="serif iri-text">{t("ask.title2")}</span>
       </h1>
       <p className="lead">{t("ask.sub")}</p>
-      <motion.div className="welcome-grid" key={items[0]} initial="hidden" animate="show" variants={{ show: { transition: { staggerChildren: 0.06, delayChildren: 0.3 } } }}>
+      <div className="welcome-grid">
         {items.map((s) => (
-          <motion.button key={s} className="card prompt" variants={{ hidden: { opacity: 0, y: 12 }, show: { opacity: 1, y: 0, transition: { duration: 0.5, ease } } }} whileHover={{ y: -3 }} whileTap={{ scale: 0.98 }} onClick={() => onPick(s)}>
+          <button key={s} className="card prompt" onClick={() => onPick(s)}>
             {s}
-          </motion.button>
+          </button>
         ))}
-      </motion.div>
+      </div>
     </div>
   );
 }
 
 const UserMsg = memo(function UserMsg({ m }) {
   return (
-    <motion.div className="msg-user" initial={{ opacity: 0, y: 14, scale: 0.97 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={spring}>
+    <div className="msg-user">
       {m.content}
-    </motion.div>
+    </div>
   );
 });
 
@@ -234,24 +226,22 @@ const AiMsg = memo(function AiMsg({ m }) {
   const related = !m.streaming && !m.error && cites.length === 0 && m.files?.length > 0;
 
   return (
-    <motion.div className="msg-ai" initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={spring}>
+    <div className="msg-ai">
       <MiniOrb size={28} busy={m.streaming} className="ai-avatar" />
       <div className="min0 grow">
-        <AnimatePresence>
-          {m.streaming && m.files?.length > 0 && (
-            <motion.div className="looked" initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }}>
-              <div className="eyebrow">{t("ask.lookedAt")}</div>
-              <motion.div className="row gap6 scroll-x" initial="hidden" animate="show" variants={{ show: { transition: { staggerChildren: 0.05 } } }}>
-                {m.files.map((x) => (
-                  <motion.span key={x.file_id} className="chip file" variants={{ hidden: { opacity: 0, scale: 0.9 }, show: { opacity: 1, scale: 1 } }}>
-                    <FileTile ext={x.ext} size={20} />
-                    <span className="ellipsis">{x.name}</span>
-                  </motion.span>
-                ))}
-              </motion.div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {m.streaming && m.files?.length > 0 && (
+          <div className="looked">
+            <div className="eyebrow">{t("ask.lookedAt")}</div>
+            <div className="row gap6 scroll-x">
+              {m.files.map((x) => (
+                <span key={x.file_id} className="chip file">
+                  <FileTile ext={x.ext} size={20} />
+                  <span className="ellipsis">{x.name}</span>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
 
         {m.searchOnly && <div className="note amber">{t("ask.searchOnly")}</div>}
 
@@ -271,20 +261,16 @@ const AiMsg = memo(function AiMsg({ m }) {
                     // a [n] the backend did not cite (e.g. "[2]" in prose) stays plain text once the answer is done
                     if (!c && !m.streaming) return <Fragment key={pi}>[{n}]</Fragment>;
                     return (
-                      <motion.button
+                      <button
                         key={pi}
                         className={`cite ${hot === n ? "hot" : ""}`}
                         title={c ? `${c.name}${c.page ? ` · ${t("ask.page", { n: c.page })}` : ""}` : undefined}
-                        initial={{ scale: 0 }}
-                        animate={{ scale: 1 }}
-                        whileHover={{ scale: 1.15 }}
-                        transition={spring}
                         onMouseEnter={() => setHot(n)}
                         onMouseLeave={() => setHot(null)}
                         onClick={() => openCite(c)}
                       >
                         {n}
-                      </motion.button>
+                      </button>
                     );
                   })}
                 </Fragment>
@@ -306,16 +292,14 @@ const AiMsg = memo(function AiMsg({ m }) {
         {m.stopped && <div className="muted small" style={{ marginTop: 6 }}>{t("ask.stopped")}</div>}
 
         {!m.streaming && (cites.length > 0 || related) && (
-          <motion.div className="sources" initial="hidden" animate="show" variants={{ show: { transition: { staggerChildren: 0.05 } } }}>
+          <div className="sources">
             <div className="eyebrow">{cites.length > 0 ? t("ask.sources") : t("ask.related")}</div>
             <div className="row wrap gap6">
               {cites.length > 0
                 ? cites.map((c) => (
-                    <motion.button
+                    <button
                       key={c.n}
                       className={`chip src ${hot === c.n ? "hot" : ""}`}
-                      variants={{ hidden: { opacity: 0, y: 6 }, show: { opacity: 1, y: 0 } }}
-                      whileHover={{ y: -2 }}
                       onMouseEnter={() => setHot(c.n)}
                       onMouseLeave={() => setHot(null)}
                       onClick={() => openCite(c)}
@@ -323,16 +307,16 @@ const AiMsg = memo(function AiMsg({ m }) {
                       <span className="cite static">{c.n}</span>
                       <span className="ellipsis">{c.name}</span>
                       {c.page ? <span className="muted">{t("ask.page", { n: c.page })}</span> : null}
-                    </motion.button>
+                    </button>
                   ))
                 : m.files.map((x) => (
-                    <motion.button key={x.file_id} className="chip src" variants={{ hidden: { opacity: 0, y: 6 }, show: { opacity: 1, y: 0 } }} whileHover={{ y: -2 }} onClick={() => drawer.open(x.file_id, x.snippet ? { chunk_id: x.snippet.chunk_id, page: x.snippet.page } : null)}>
+                    <button key={x.file_id} className="chip src" onClick={() => drawer.open(x.file_id, x.snippet ? { chunk_id: x.snippet.chunk_id, page: x.snippet.page } : null)}>
                       <FileTile ext={x.ext} size={20} />
                       <span className="ellipsis">{x.name}</span>
-                    </motion.button>
+                    </button>
                   ))}
             </div>
-          </motion.div>
+          </div>
         )}
 
         {m.stats?.took_ms ? (
@@ -342,7 +326,7 @@ const AiMsg = memo(function AiMsg({ m }) {
           </div>
         ) : null}
       </div>
-    </motion.div>
+    </div>
   );
 });
 
@@ -392,17 +376,15 @@ function Composer({ onSend, onStop, generating }) {
               }
             }}
           />
-          <AnimatePresence mode="wait" initial={false}>
-            {generating ? (
-              <motion.button key="stop" className="send stop" onClick={onStop} initial={{ scale: 0.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.5, opacity: 0 }} aria-label={t("ask.stop")}>
-                <Square size={13} fill="currentColor" />
-              </motion.button>
-            ) : (
-              <motion.button key="send" className="send" onClick={submit} disabled={!text.trim()} initial={{ scale: 0.5, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.5, opacity: 0 }} whileTap={{ scale: 0.9 }} aria-label={t("ask.send")}>
-                <ArrowUp size={18} />
-              </motion.button>
-            )}
-          </AnimatePresence>
+          {generating ? (
+            <button key="stop" className="send stop" onClick={onStop} aria-label={t("ask.stop")}>
+              <Square size={13} fill="currentColor" />
+            </button>
+          ) : (
+            <button key="send" className="send" onClick={submit} disabled={!text.trim()} aria-label={t("ask.send")}>
+              <ArrowUp size={18} />
+            </button>
+          )}
         </div>
         <div className="askbar-hint">{t("ask.footer")}</div>
       </div>

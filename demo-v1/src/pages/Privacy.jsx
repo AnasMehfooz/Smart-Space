@@ -1,14 +1,15 @@
-// Privacy (MVP plan B3): what is stored, purge the index with a typed DELETE, read the folder again.
+// Privacy, shown as the last part of Settings (MVP plan B3): what is stored, purge the index with a typed DELETE, read the folder again.
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CloudOff, Cpu, Database, RotateCcw, ShieldCheck, Trash2 } from "lucide-react";
+import { CloudOff, Cpu, Database, RotateCcw, Share2, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { go, useToast } from "../store";
-import { Count, ease, InView, Reveal, Spinner } from "../components/ui";
+import { Count, ease, InView, Spinner } from "../components/ui";
 
+/** The privacy part of Settings: the promises, what is stored, delete the index, read the folder again. */
 export default function Privacy() {
   const { t, f } = useI18n();
   const qc = useQueryClient();
@@ -49,15 +50,11 @@ export default function Privacy() {
     : [];
 
   return (
-    <div className="page-wrap">
-      <header className="page-head">
-        <h1 className="display sm left">
-          <Reveal text={t("privacy.title1")} /> <Reveal text={t("privacy.title2")} className="serif iri-text" delay={0.15} />
-        </h1>
-        <motion.p className="muted" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.3 }}>
-          {t("privacy.sub")}
-        </motion.p>
-      </header>
+    <section className="section settings-privacy" id="privacy">
+      <InView className="section-head">
+        <h2 className="h2">{t("settings.privacy")}</h2>
+        <p className="muted small">{t("privacy.sub")}</p>
+      </InView>
 
       <motion.div className="promises row3" initial="hidden" animate="show" variants={{ show: { transition: { staggerChildren: 0.08, delayChildren: 0.2 } } }}>
         {[
@@ -77,9 +74,13 @@ export default function Privacy() {
         ))}
       </motion.div>
 
+      <motion.div className="note privacy-share" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.5 }}>
+        <Share2 size={15} /> {t("privacy.share")}
+      </motion.div>
+
       <section className="section">
         <InView className="section-head">
-          <h2 className="h2">{t("privacy.stored")}</h2>
+          <h3 className="h3">{t("privacy.stored")}</h3>
         </InView>
         {!o ? (
           <Spinner />
@@ -157,7 +158,7 @@ export default function Privacy() {
           qc.invalidateQueries();
         }}
       />
-    </div>
+    </section>
   );
 }
 
