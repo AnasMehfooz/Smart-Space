@@ -213,6 +213,49 @@ class Browser:
             elif m.get("t") == "error":
                 return {"pieces": have, "sent": sent, "end": m}
 
+    def send_piece(self, u: str, p: int, data: bytes, sha: str | None = None) -> None:
+        import hashlib
+
+        self.send({"t": "piece", "u": u, "p": p, "len": len(data), "sha256": sha or hashlib.sha256(data).hexdigest()})
+        for i in range(0, len(data), 16 * 1024):
+            self.channel.send(data[i:i + 16 * 1024])
+
+    async def upload(self, u: str, data: bytes, skip: set[int] | None = None, stop_after: int | None = None,
+                     corrupt: dict[int, int] | None = None, window: int = 4, timeout: float = 120.0) -> dict:
+        """What the share page does to send one accepted file: 1 MiB pieces (not those in skip), at most `window`
+        unacknowledged, a piece again after "bad". corrupt: {piece: times} to send a wrong SHA-256. stop_after:
+        return once that many pieces are acknowledged. Returns {"acked", "sent", "end"}."""
+        piece = 1024 * 1024
+        n = (len(data) + piece - 1) // piece
+        todo = [p for p in range(n) if p not in (skip or set())]
+        corrupt = dict(corrupt or {})
+        acked: list[int] = []
+        sent: list[int] = []
+        flight: set[int] = set()
+        deadline = time.time() + timeout
+        while True:
+            while todo and len(flight) < window:
+                p = todo.pop(0)
+                bad = corrupt.get(p, 0) > 0
+                if bad:
+                    corrupt[p] -= 1
+                self.send_piece(u, p, data[p * piece:(p + 1) * piece], sha="0" * 64 if bad else None)
+                flight.add(p)
+                sent.append(p)
+            if stop_after is not None and len(acked) >= stop_after:
+                return {"acked": acked, "sent": sent, "end": None}
+            m = await self.recv(max(0.1, deadline - time.time()))
+            if not isinstance(m, dict) or m.get("u") != u:
+                continue
+            if m["t"] == "have":
+                flight.discard(m["p"])
+                acked.append(m["p"])
+            elif m["t"] == "bad":
+                flight.discard(m["p"])
+                todo.insert(0, m["p"])
+            elif m["t"] in ("file_done", "error"):
+                return {"acked": acked, "sent": sent, "end": m}
+
     async def closed(self, timeout: float = 10.0) -> None:
         deadline = time.time() + timeout
         while self.channel is not None and self.channel.readyState != "closed":

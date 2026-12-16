@@ -83,6 +83,7 @@ class ChannelProtocol:
         self.peer: "Peer | None" = None
         self.online = False           # ready, and peer_offline not sent yet
         self.sender = None            # Sender, in a send session once authenticated
+        self.receiver = None          # Receiver, in a receive session once authenticated
         self.told_status: str | None = None
         self.last_rx = 0.0
         self._watch: asyncio.TimerHandle | None = None
@@ -122,6 +123,8 @@ class ChannelProtocol:
     def _stop(self) -> None:
         if self.sender is not None:
             self.sender.stop()
+        if self.receiver is not None:
+            self.receiver.stop()
         if self._watch is not None:
             self._watch.cancel()
             self._watch = None
@@ -218,6 +221,11 @@ class ChannelProtocol:
             if peer.status == "allowed":  # a device that was allowed before it reconnected
                 for m in self.sender.files_messages():
                     self.send(m)
+        else:
+            from app.services.share_channel_recv import Receiver
+
+            self.receiver = Receiver(self)
+            self.receiver.announce(waiting=True)  # after a reconnect: the PC's answers, and what it already has
 
     # ---- keep-alive ----------------------------------------------------------------------------------------
     def _schedule_watch(self) -> None:
@@ -247,11 +255,15 @@ class ChannelProtocol:
             for m in self.sender.files_messages():  # after Allow, and whenever the share's files change
                 self.send(m)
             self.sender.peer_changed()
+        if self.receiver is not None and status != "denied":
+            self.receiver.peer_changed()
 
-    # ---- after authentication (section 14; sending in share_channel_send.py, receiving comes in M13) ---------
+    # ---- after authentication (section 14: share_channel_send.py and share_channel_recv.py) ----------------
     def on_control(self, msg: dict) -> None:
         t = msg.get("t")
         if self.sender is not None and self.sender.on_control(msg):
+            return
+        if self.receiver is not None and self.receiver.on_control(msg):
             return
         if t == "ping":
             self.send({"t": "pong"})
@@ -259,4 +271,7 @@ class ChannelProtocol:
             self.share.set_connection(self.sess, self.peer, msg.get("type"))
 
     def on_binary(self, data: bytes) -> None:
-        pass
+        if self.receiver is not None:
+            self.receiver.on_binary(data)
+        else:
+            self.close()  # nobody sends file bytes to a send session
