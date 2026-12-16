@@ -40,7 +40,7 @@ def test_error_shapes(client):
         assert r.status_code == status and r.json()["error"]["code"] == code
     r = client.post("/api/v1/models/nope/download")
     assert r.status_code == 404 and r.json()["error"]["code"] == "MODEL_NOT_FOUND"
-    r = client.get("/api/v1/workspace/stats")
+    r = client.post("/api/v1/index/start")
     assert r.status_code == 409 and r.json()["error"]["code"] == "WORKSPACE_NOT_SET"
     r = client.post("/api/v1/search", json={"query": ""})
     assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR"
@@ -74,8 +74,6 @@ def test_workspace_rules(client, tmp_path):
     # indexing needs an embedding model
     r = client.post("/api/v1/index/start")
     assert r.status_code == 409 and r.json()["error"]["code"] == "MODEL_NOT_INSTALLED"
-    assert client.delete("/api/v1/workspace").status_code == 200
-    assert client.get("/api/v1/workspace").json() is None
 
 
 def test_purge_requires_confirm(client):
@@ -84,7 +82,7 @@ def test_purge_requires_confirm(client):
     assert r.status_code == 400 and r.json()["error"]["code"] == "CONFIRM_REQUIRED"
     r = client.post("/api/v1/privacy/purge", json={"scope": "chats", "confirm": True})
     assert r.status_code == 200
-    assert client.get("/api/v1/privacy/audit").json()["items"][0]["scope"] == "chats"
+    assert client.get("/api/v1/privacy/overview").json()["last_purge_at"]
 
 
 def test_cors_allows_only_tauri_and_dev_origins(client):
@@ -96,18 +94,14 @@ def test_cors_allows_only_tauri_and_dev_origins(client):
     assert "access-control-allow-origin" not in bad.headers
 
 
-def test_catalog_and_recommendations(client):
+def test_catalog_and_activation(client):
     auth(client)
     models = client.get("/api/v1/models/catalog").json()
     ids = {m["id"]: m for m in models}
     assert ids["ocr-rapid"]["status"] == "installed" and ids["ocr-rapid"]["is_active"]
-    rec = client.get("/api/v1/models/recommendations").json()
-    assert 0 <= rec["tier"] <= 4 and rec["recommended"]["embedding"] == "emb-test"
-    assert client.get("/api/v1/models/llm/status").json()["state"] == "stopped"
+    assert ids["emb-test"]["recommended"]
     r = client.post("/api/v1/models/emb-test/activate")
     assert r.status_code == 200 and r.json()["is_active"]
-    r = client.delete("/api/v1/models/emb-test")
-    assert r.status_code == 409 and r.json()["error"]["code"] == "MODEL_ACTIVE"
 
 
 def test_chat_without_llm_is_search_only(client):
@@ -129,7 +123,7 @@ def test_chat_without_llm_is_search_only(client):
 
 def test_openapi_lists_the_contract(client):
     paths = client.get("/openapi.json", headers={"Authorization": f"Bearer {TOKEN}"}).json()["paths"]
-    for p in ["/api/v1/health", "/api/v1/search", "/api/v1/chat/sessions/{session_id}/messages", "/api/v1/files/tree",
+    for p in ["/api/v1/health", "/api/v1/search", "/api/v1/chat/sessions/{session_id}/messages", "/api/v1/files",
               "/api/v1/index/events", "/api/v1/models/downloads/events", "/api/v1/privacy/purge", "/api/v1/settings",
               "/api/v1/workspace/exclusions", "/api/v1/models/{model_id}/activate", "/api/v1/system/hardware"]:
         assert p in paths, p

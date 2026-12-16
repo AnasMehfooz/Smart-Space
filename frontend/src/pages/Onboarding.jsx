@@ -294,6 +294,11 @@ function Models({ onBack, onDone }) {
     }
   };
 
+  const cancel = (id) =>
+    api(`/models/${id}/cancel`, { method: "POST" })
+      .then(() => qc.invalidateQueries({ queryKey: ["catalog"] }))
+      .catch((e) => toast.error(e, t("error")));
+
   const start = async () => {
     setStarting(true);
     try {
@@ -381,7 +386,12 @@ function Models({ onBack, onDone }) {
                   <div className="bar thin">
                     <motion.span className={`moving ${local ? "iri" : ""}`} initial={false} animate={{ width: p.queued ? "4%" : `${Math.max(3, pct)}%` }} transition={{ duration: 0.5, ease }} />
                   </div>
-                  <div className="tiny muted">{p.queued ? t("model.queued") : local ? t("model.copying", { p: pct }) : t("model.downloading", { p: pct, speed: f.bytes(p.speed_bps || 0) })}</div>
+                  <div className="row between gap10">
+                    <div className="tiny muted">{p.queued ? t("model.queued") : local ? t("model.copying", { p: pct }) : t("model.downloading", { p: pct, speed: f.bytes(p.speed_bps || 0) })}</div>
+                    <button className="btn sm ghost" onClick={() => cancel(m.id)}>
+                      {t("model.cancel")}
+                    </button>
+                  </div>
                 </div>
               )}
               <AnimatePresence initial={false}>

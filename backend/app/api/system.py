@@ -60,6 +60,3 @@ async def hardware(ctx=Depends(get_ctx)):
     return await run_in_threadpool(ctx.hardware.get)
 
 
-@router.post("/system/hardware/scan", response_model=HardwareOut)
-async def hardware_scan(ctx=Depends(get_ctx)):
-    return await run_in_threadpool(ctx.hardware.scan)

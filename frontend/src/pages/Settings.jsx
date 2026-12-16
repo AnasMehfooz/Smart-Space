@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 import { motion } from "motion/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Cpu, FolderOpen, Languages, Power, Share2, Sparkles } from "lucide-react";
+import { Cpu, EyeOff, FolderOpen, Languages, Power, Share2, Sparkles, X } from "lucide-react";
 import { api, catalogList, getAutostart, isDesktop, onShellEvent, openFile, pickFolder, quickShortcut, setAutostart } from "../api";
 import { useI18n } from "../i18n";
 import { useToast } from "../store";
@@ -25,6 +25,7 @@ export default function Settings() {
 
       <Group title={t("settings.general")}>
         <FolderRow />
+        <SkippedRow />
         <ModelsRow />
         <SummariesRow />
       </Group>
@@ -138,6 +139,62 @@ function FolderRow() {
           {t("settings.change")}
         </button>
       )}
+    </Row>
+  );
+}
+
+/** Folders inside the workspace that Smart Space leaves out (privacy): their files leave the index at once. */
+function SkippedRow() {
+  const { t, f } = useI18n();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const ws = useQuery({ queryKey: ["workspace"], queryFn: () => api("/workspace") });
+  const ex = useQuery({ queryKey: ["exclusions"], queryFn: () => api("/workspace/exclusions") });
+  const root = ws.data?.root_path;
+  const mine = (ex.data || []).filter((e) => !e.builtin);
+  if (!root) return null;
+
+  const refresh = () => ["exclusions", "files", "index-status", "privacy"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+  const add = async () => {
+    try {
+      const picked = await pickFolder();
+      if (!picked) return;
+      const base = root.replace(/[\\/]+$/, "");
+      if (!picked.toLowerCase().startsWith(`${base.toLowerCase()}\\`)) return toast.error({ message: t("settings.skipOutside", { root }) }, t("error"));
+      const rel = picked.slice(base.length + 1).replace(/\\/g, "/");
+      const r = await api("/workspace/exclusions", { method: "POST", body: { pattern: `${rel}/**` } });
+      toast.ok(t("settings.skipAdded", { n: f.number(r.files_removed || 0) }));
+      refresh();
+    } catch (e) {
+      toast.error(e, t("error"));
+    }
+  };
+  const remove = async (id) => {
+    try {
+      await api(`/workspace/exclusions/${id}`, { method: "DELETE" });
+      refresh();
+    } catch (e) {
+      toast.error(e, t("error"));
+    }
+  };
+
+  return (
+    <Row icon={EyeOff} title={t("settings.skip")} sub={mine.length ? null : t("settings.skipNone")}>
+      <div className="set-models">
+        {mine.map((e) => (
+          <span key={e.id} className="chip">
+            <span className="mono">{e.pattern.replace(/\/\*\*$/, "")}</span>
+            <button className="chip-x" aria-label={t("settings.skipRemove")} title={t("settings.skipRemove")} onClick={() => remove(e.id)}>
+              <X size={12} />
+            </button>
+          </span>
+        ))}
+        {isDesktop() && (
+          <button className="btn sm" onClick={add}>
+            {t("settings.skipAdd")}
+          </button>
+        )}
+      </div>
     </Row>
   );
 }

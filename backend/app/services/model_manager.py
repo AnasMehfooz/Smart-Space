@@ -128,68 +128,6 @@ class ModelManager:
     def fits_hardware(self, m: CatalogModel, tier: int) -> bool:
         return tier >= m.min_tier
 
-    def recommendations(self) -> dict[str, Any]:
-        hw = self.ctx.hardware.get() or {}
-        tier = int(hw.get("tier", 1))
-        rec = self.catalog.defaults_for_tier(tier)
-        statuses = {r["id"]: r["status"] for r in self.ctx.db.query("SELECT id, status FROM models")}
-        alternatives = []
-        # Every other embedding and language model is offered, also ones above this PC's tier
-        # (fits_hardware false + a note): the user can always choose, the recommendation is only a default.
-        for m in self.catalog.models.values():
-            if m.role == "ocr" or rec.get(m.role) == m.id:
-                continue
-            fits = self.fits_hardware(m, tier)
-            note = None
-            if m.role == "llm" and tier == 2 and m.id == "llm-7b":
-                note = "slower (partial GPU offload)"
-                fits = True
-            elif not fits:
-                note = "may be slow or crash"
-            elif m.role == "embedding" and tier >= 3 and m.id != rec.get("embedding"):
-                note = "alternative"
-            status = statuses.get(m.id, "not_installed")
-            local_copy = self.ctx.local_models.location(m) if status != "installed" else None
-            if status == "installed":
-                note = "already installed" if not note else f"already installed; {note}"
-            elif local_copy:
-                note = "found on this PC, no download needed" if not note else f"found on this PC; {note}"
-            alternatives.append({"id": m.id, "role": m.role, "display_name": m.display_name,
-                                 "size_bytes": m.size_bytes, "fits_hardware": fits, "note": note,
-                                 "status": status, "local_copy": local_copy})
-        alternatives.sort(key=lambda a: (a["role"] != "embedding", a["status"] != "installed",
-                                         a["local_copy"] is None, not a["fits_hardware"], a["size_bytes"]))
-
-        warnings: list[str] = []
-        disk_free_mb = hw.get("disk_free_mb")
-        need_bytes = 0
-        for role in ("embedding", "llm"):
-            mid = rec.get(role)
-            m = self.catalog.get(mid) if mid else None
-            if m and not self.is_installed(m.id):
-                need_bytes += m.size_bytes
-        if disk_free_mb is not None and need_bytes and disk_free_mb * 2**20 < need_bytes * 1.5:
-            warnings.append(
-                f"Low disk space: the recommended models need about {need_bytes * 1.5 / 2**30:.1f} GB free."
-            )
-        battery = hw.get("battery") or {}
-        if battery.get("present") and not battery.get("plugged"):
-            warnings.append("On battery: indexing is paused.")
-        if not hw.get("cpu_avx2", True):
-            warnings.append("This CPU has no AVX2: AI features will be slow.")
-        avail = hw.get("ram_available_mb")
-        if avail is not None and avail < 2048:
-            warnings.append(f"Only {avail / 1024:.1f} GB of RAM is free: close other apps for faster indexing and chat.")
-        if tier == 0:
-            warnings.append("Summaries are off by default on this hardware; search still works.")
-        return {
-            "tier": tier,
-            "ctx_cap": self.catalog.tier_ctx_cap.get(tier, 4096),
-            "recommended": {"embedding": rec.get("embedding"), "llm": rec.get("llm"), "ocr": rec.get("ocr")},
-            "alternatives": alternatives,
-            "warnings": warnings,
-        }
-
     def catalog_view(self) -> list[dict[str, Any]]:
         tier = self.ctx.hardware.tier
         rec = self.catalog.defaults_for_tier(tier)
@@ -287,18 +225,6 @@ class ModelManager:
             self.ctx.embedders.reload()
         elif m.role == "llm" and self.ctx.settings.get("summaries_enabled"):
             self.ctx.indexer.queue_missing_summaries()
-
-    def delete(self, model_id: str) -> dict[str, Any]:
-        m = self.get_or_404(model_id)
-        if m.bundled:
-            raise AppError("MODEL_ACTIVE", "Bundled models cannot be deleted")
-        if self.active_id(m.role) == model_id:
-            raise AppError("MODEL_ACTIVE", "The active model cannot be deleted; activate another one first")
-        if self.ctx.downloads.is_downloading(model_id):
-            self.ctx.downloads.cancel(model_id)
-        freed = self.remove_files(m)
-        self.set_status(model_id, "not_installed")
-        return {"id": model_id, "bytes_freed": freed}
 
     def remove_files(self, m: CatalogModel) -> int:
         """Delete a model's folder (inside the data dir only) and its partial downloads."""

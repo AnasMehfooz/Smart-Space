@@ -329,7 +329,7 @@
 .disk-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
 .disk-v { font-family: var(--display-font); font-size: 20px; font-weight: 600; }
 .green-note { margin-top: 18px; background: light-dark(#dff6dd, #393d1b); color: var(--ink); border: 1px solid var(--line); }
-.actions2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 28px; }
+.actions2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 28px; }
 .action-card {
   display: flex;
   align-items: center;
@@ -448,6 +448,20 @@ html.quick-window body { background: var(--flyout); overflow: hidden; }
 .set-ctrl { display: flex; align-items: center; gap: 8px; flex: none; max-width: 50%; }
 .set-models { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .set-models .chip { cursor: default; height: 28px; padding: 0 10px; font-size: 12.5px; }
+.chip-x {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin: 0 -4px 0 4px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+}
+.chip-x:hover { opacity: 1; background: var(--muted); }
 .set-note {
   margin: 10px 4px 0;
   max-width: 72ch;

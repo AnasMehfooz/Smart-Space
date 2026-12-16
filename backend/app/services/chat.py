@@ -230,22 +230,10 @@ class ChatService:
         return {"id": s["id"], "title": s["title"], "created_at": s["created_at"], "updated_at": s["updated_at"],
                 "messages": msgs, "generating": session_id in self._active}
 
-    def rename(self, session_id: int, title: str) -> dict[str, Any]:
-        self.require_session(session_id)
-        title = title.strip()[:200]
-        if not title:
-            raise AppError("VALIDATION_ERROR", "Title must not be empty")
-        self.db.execute("UPDATE chat_sessions SET title = ?, updated_at = ? WHERE id = ?", (title, utcnow(), session_id))
-        return self.get_session(session_id)
-
     def delete(self, session_id: int) -> None:
         self.require_session(session_id)
         self.stop(session_id)
         self.db.execute("DELETE FROM chat_sessions WHERE id = ?", (session_id,))
-
-    def delete_all(self) -> int:
-        self.stop_all()
-        return self.db.execute("DELETE FROM chat_sessions").rowcount
 
     def validate_new_message(self, session_id: int, content: str) -> None:
         """Checks done before the SSE stream starts, so they return a proper HTTP error."""

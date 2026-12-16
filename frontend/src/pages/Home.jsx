@@ -3,7 +3,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Pause, Play } from "lucide-react";
+import { Check, Pause, Play, RotateCcw } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { useDrawer, useLive, useToast } from "../store";
@@ -111,6 +111,7 @@ function ScanBar() {
   const run = async (what) => {
     try {
       await api(`/index/${what}`, { method: "POST" });
+      if (what === "retry-failed") qc.invalidateQueries({ queryKey: ["files"] });
       qc.invalidateQueries({ queryKey: ["index-status"] });
     } catch (e) {
       toast.error(e, t("error"));
@@ -147,6 +148,10 @@ function ScanBar() {
       ) : active ? (
         <button className="btn sm" onClick={() => run("pause")}>
           <Pause size={14} /> {t("scan.pause")}
+        </button>
+      ) : s.errors > 0 ? (
+        <button className="btn sm" onClick={() => run("retry-failed")}>
+          <RotateCcw size={14} /> {t("scan.retry", { n: f.number(s.errors) })}
         </button>
       ) : null}
     </motion.div>,

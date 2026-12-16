@@ -158,7 +158,7 @@ export function useDownloadEvents(onDone) {
             else if (event === "queued") setProgress((p) => ({ ...p, [data.model_id]: { queued: true, position: data.position } }));
             else if (["completed", "failed", "cancelled"].includes(event)) {
               clear(data.model_id);
-              const refresh = () => ["catalog", "recs", "llm"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+              const refresh = () => qc.invalidateQueries({ queryKey: ["catalog"] });
               refresh();
               // The backend switches the first model of a role on right after "completed": look again.
               setTimeout(refresh, 1500);

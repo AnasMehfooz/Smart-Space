@@ -27,10 +27,6 @@ class ErrorDetail(BaseModel):
     details: dict[str, Any] = {}
 
 
-class ErrorOut(BaseModel):
-    error: ErrorDetail
-
-
 # ---- system -------------------------------------------------------------------------------------
 class HealthOut(BaseModel):
     status: str
@@ -129,32 +125,6 @@ class ModelOut(BaseModel):
                                    "/models/{id}/download then installs it without downloading")
 
 
-class Alternative(BaseModel):
-    id: str
-    role: str
-    display_name: str | None = None
-    size_bytes: int | None = None
-    fits_hardware: bool
-    note: str | None = None
-    status: str | None = Field(default=None, description="not_installed / downloading / installed / failed")
-    local_copy: str | None = Field(default=None, description="Folder of a copy already on this PC (reused instead "
-                                   "of downloading); null if none")
-
-
-class RecommendedSet(BaseModel):
-    embedding: str | None = None
-    llm: str | None = None
-    ocr: str | None = None
-
-
-class RecommendationsOut(BaseModel):
-    tier: int
-    ctx_cap: int
-    recommended: RecommendedSet
-    alternatives: list[Alternative]
-    warnings: list[str]
-
-
 class DownloadQueuedOut(BaseModel):
     download_id: str
     model_id: str
@@ -169,18 +139,6 @@ class ActivateOut(BaseModel):
     role: str
     is_active: bool
     reindex: bool
-
-
-class LlmStatusOut(BaseModel):
-    state: Literal["stopped", "starting", "ready", "error"]
-    model_id: str | None = None
-    ctx: int | None = None
-    gpu_layers: int | None = None
-    backend: str | None = None
-    device: str | None = None
-    vram_used_mb: int | None = None
-    error: str | None = None
-    external: bool = False
 
 
 # ---- workspace ----------------------------------------------------------------------------------
@@ -207,16 +165,6 @@ class WorkspaceOut(BaseModel):
     warnings: list[str] = []
 
 
-class WorkspaceStatsOut(BaseModel):
-    files_total: int
-    by_status: dict[str, int]
-    by_ext: dict[str, int]
-    by_kind: dict[str, int]
-    chunks: int
-    summaries: int
-    size_bytes: int
-
-
 class ExclusionIn(BaseModel):
     pattern: str = Field(min_length=1, max_length=200)
 
@@ -235,18 +183,6 @@ class PurgeResultOut(BaseModel):
 
 
 # ---- files --------------------------------------------------------------------------------------
-class TreeNode(BaseModel):
-    name: str
-    rel_path: str
-    type: Literal["dir", "file"]
-    file_id: int | None = None
-    status: str | None = None
-    skip_reason: str | None = None
-    child_count: int | None = None
-    file_count: int | None = None
-    indexed_count: int | None = None
-
-
 class FileListItem(BaseModel):
     id: int
     rel_path: str
@@ -310,10 +246,6 @@ class ChunkOut(BaseModel):
     embedding_model: str
 
 
-class TagsIn(BaseModel):
-    tags: list[str] = Field(default_factory=list, max_length=50)
-
-
 class AcceptedOut(BaseModel):
     accepted: bool = True
     detail: str | None = None
@@ -334,16 +266,6 @@ class IndexStatusOut(BaseModel):
     eta_s: int | None = None
     paused_reason: str | None = None
     embedding_model: str | None = None
-
-
-class IndexErrorItem(BaseModel):
-    id: int
-    rel_path: str
-    name: str
-    status: str
-    skip_reason: str | None = None
-    error_message: str | None = None
-    updated_at: str
 
 
 # ---- search -------------------------------------------------------------------------------------
@@ -398,10 +320,6 @@ class SearchOut(BaseModel):
 # ---- chat ---------------------------------------------------------------------------------------
 class ChatSessionIn(BaseModel):
     title: str | None = Field(default=None, max_length=200)
-
-
-class ChatRenameIn(BaseModel):
-    title: str = Field(min_length=1, max_length=200)
 
 
 class ChatMessageIn(BaseModel):
@@ -474,15 +392,6 @@ class PurgeIn(BaseModel):
     scope: Literal["index", "file", "chats", "shares", "models", "everything"]
     file_ids: list[int] = Field(default_factory=list)
     confirm: bool = False
-
-
-class AuditItem(BaseModel):
-    id: int
-    scope: str
-    target: str | None = None
-    items_deleted: int
-    bytes_freed: int | None = None
-    performed_at: str
 
 
 # ---- share and receive (BE-70 Same Wi-Fi; mode "anywhere" is BE-71) ------------------------------------

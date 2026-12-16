@@ -23,8 +23,8 @@ GET  /models/catalog                 no active embedding model -> onboarding
 1 Welcome
 2 Pick folder (Tauri dialog) -> PUT /workspace {root_path}            400 WORKSPACE_PATH_INVALID shows the message
 3 GET /system/hardware               {tier, cpu_name, ram_total_mb, gpus[...], best_gpu, battery, ...}
-4 GET /models/recommendations        {tier, ctx_cap, recommended:{embedding,llm,ocr}, alternatives[], warnings[]}
-  (let the user pick: recommended set, or any alternative; prefer ones that are installed or have local_copy)
+4 GET /models/catalog               each model: recommended, fits_hardware, status, local_copy
+  (let the user pick: the recommended model per role or any other; prefer installed ones or ones with local_copy)
   POST /models/{id}/download         202 {download_id}; progress on GET /models/downloads/events
                                      (a model with local_copy is installed from that copy, no internet)
   (first model of a role is auto-activated when the download completes)
@@ -38,36 +38,27 @@ GET  /models/catalog                 no active embedding model -> onboarding
 | system | `GET /health` | `{status, ready, version, db_ok, llm_state}` |
 | | `POST /system/shutdown` | Tauri calls this on quit, waits 3 s, then kills |
 | | `GET /system/info` | version, data_dir, sizes, python, platform, logs_dir |
-| | `GET /system/hardware`, `POST /system/hardware/scan` | profile + `tier`; `best_gpu` = the usable GPU with the most VRAM (the one the tier and the LLM use; show this one, `gpus[]` keeps the driver's order) |
+| | `GET /system/hardware` | profile + `tier`; `best_gpu` = the usable GPU with the most VRAM (the one the tier and the LLM use; show this one, `gpus[]` keeps the driver's order) |
 | models | `GET /models/catalog` | each: `status` (not_installed/downloading/installed/failed), `is_active`, `recommended`, `fits_hardware` (false → red "may be slow or crash"), `download` (live progress or queue position), `local_copy` (folder of an identical copy already on this PC, or null) |
-| | `GET /models/recommendations` | `alternatives[]` lists **every** other embedding and language model, also ones above this PC's tier: `{id, role, display_name, size_bytes, fits_hardware, note, status, local_copy}`, installed and found-on-this-PC first. The recommendation is only a default; always let the user choose |
 | | `POST /models/{id}/download` / `POST /models/{id}/cancel` | 507 `DISK_FULL` if not enough space |
 | | `POST /models/{id}/activate` body `{confirm_reindex}` | embedding change with an existing index → 409 `REINDEX_REQUIRED` until `confirm_reindex: true`; 409 `INDEX_BUSY` while indexing |
-| | `DELETE /models/{id}` | 409 `MODEL_ACTIVE` for the active one |
-| | `GET /models/llm/status` | `{state: stopped/starting/ready/error, model_id, ctx, gpu_layers, backend, device, vram_used_mb, error}`; `device` is the GPU llama.cpp uses (e.g. `CUDA0`), null on CPU |
-| | `POST /models/llm/start` (202, then poll status), `POST /models/llm/stop` | the LLM also starts lazily on first use |
 | workspace | `GET /workspace` | `null` or `{root_path, status, created_at, last_scan_at, exists, counts}` |
 | | `PUT /workspace` `{root_path, replace?}` | another path → 409 `WORKSPACE_EXISTS` unless `replace: true` (purges old index); response has `warnings[]` |
-| | `DELETE /workspace` | unlink + delete the whole index (files untouched) |
-| | `GET /workspace/stats` | by_status, by_ext, by_kind, chunks, summaries |
 | | `GET/POST /workspace/exclusions`, `DELETE /workspace/exclusions/{id}` | glob relative to root (`Backups/**`, `*.tmp`); built-ins → 422 |
-| files | `GET /files/tree?parent=Housing` | direct children: dirs (`child_count`, `file_count`, `indexed_count`) then files (`file_id`, `status`, `skip_reason`) |
-| | `GET /files?folder&ext=pdf,docx&kind&status=error,skipped&tag&doc_type&q_name&sort=name\|mtime\|size\|indexed_at\|path&order` | paginated; each item also has `doc_type`, `tags` (list of names, `[]` if none) and `summary_short` (first ~160 chars of the summary, cut at a word, `…` if cut; `null` if no summary) |
+| files | `GET /files?folder&ext=pdf,docx&kind&status=error,skipped&tag&doc_type&q_name&sort=name\|mtime\|size\|indexed_at\|path&order` | paginated; each item also has `doc_type`, `tags` (list of names, `[]` if none) and `summary_short` (first ~160 chars of the summary, cut at a word, `…` if cut; `null` if no summary) |
 | | `GET /files/{id}` | detail incl. `abs_path` (for `open_file`/`reveal_in_folder`), `summary{text,doc_type,model_id,generated_at}`, `tags[{name,source}]`, `chunk_count` |
 | | `GET /files/{id}/chunks?limit=20` | extracted text (debug/preview) |
 | | `GET /files/{id}/preview?page=1` | `image/jpeg` ≤ 1024 px, images and PDF pages |
 | | `POST /files/{id}/reindex` | 202 |
-| | `PUT /files/{id}/tags` `{tags: [...]}` | replaces **user** tags; AI tags stay |
 | | `DELETE /files/{id}/index` | drops derived data; file becomes `skipped/excluded` |
-| index | `POST /index/start` (202), `/pause`, `/resume`, `/retry-failed` | start needs a workspace + active embedding model |
+| index | `POST /index/start` (202), `/pause`, `/resume`, `/retry-failed` (re-queues failed files) | start needs a workspace + active embedding model |
 | | `GET /index/status` | `{state: idle/scanning/indexing/paused, total, indexed, pending, processing, skipped, errors, summaries_done, summaries_pending, eta_s, paused_reason: user/battery/cpu, embedding_model}` |
-| | `GET /index/errors?include_skipped=true` | paginated, error first |
 | search | `POST /search` | below |
-| chat | `GET/POST /chat/sessions`, `DELETE /chat/sessions` (all) | |
-| | `GET/PATCH/DELETE /chat/sessions/{id}` | GET includes `messages[]` with `citations[]`, `generating` |
+| chat | `GET/POST /chat/sessions` | |
+| | `GET/DELETE /chat/sessions/{id}` | GET includes `messages[]` with `citations[]`, `generating` |
 | | `POST /chat/sessions/{id}/messages` `{content, filters?}` | SSE stream, below |
 | | `POST /chat/sessions/{id}/stop` | `{stopped}` |
-| privacy | `GET /privacy/overview`, `GET /privacy/audit`, `GET /privacy/export` | |
+| privacy | `GET /privacy/overview`, `GET /privacy/export` (summaries, tags, doc types as JSON; never file content) | |
 | | `POST /privacy/purge` `{scope: index/file/chats/shares/models/everything, file_ids?, confirm: true}` (`shares` = the Share and Receive history, never files) | 400 `CONFIRM_REQUIRED` without confirm → `{items_deleted, bytes_freed}` |
 | settings | `GET /settings`, `PUT /settings` (partial) | unknown keys or wrong types → 422 |
 | share | `/share/...` | Share and Receive on the same Wi-Fi, see [Share and Receive](#share-and-receive-same-wi-fi) |

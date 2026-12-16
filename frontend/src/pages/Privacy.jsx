@@ -3,7 +3,7 @@ import { useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "motion/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CloudOff, Cpu, Database, RotateCcw, Share2, ShieldCheck, Trash2 } from "lucide-react";
+import { CloudOff, Cpu, Database, Download, RotateCcw, Share2, ShieldCheck, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { useI18n } from "../i18n";
 import { go, useToast } from "../store";
@@ -18,6 +18,19 @@ export default function Privacy() {
   const [dialog, setDialog] = useState(false);
   const [result, setResult] = useState(null);
   const o = ov.data;
+
+  // GDPR: a copy of what Smart Space derived from your files (summaries, tags, document types; never file content).
+  const exportData = async () => {
+    try {
+      const data = await api("/privacy/export");
+      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+      const a = Object.assign(document.createElement("a"), { href: url, download: `smart-space-data-${new Date().toISOString().slice(0, 10)}.json` });
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      toast.error(e, t("error"));
+    }
+  };
 
   const reindex = async () => {
     try {
@@ -139,6 +152,15 @@ export default function Privacy() {
           </button>
         </InView>
         <InView className="action-card" delay={0.06}>
+          <div className="min0">
+            <h3 className="h3">{t("privacy.export")}</h3>
+            <p className="muted small">{t("privacy.exportSub")}</p>
+          </div>
+          <button className="btn" onClick={exportData}>
+            <Download size={15} /> {t("privacy.exportBtn")}
+          </button>
+        </InView>
+        <InView className="action-card" delay={0.12}>
           <div className="min0">
             <h3 className="h3">{t("privacy.reindex")}</h3>
             <p className="muted small">{t("privacy.reindexSub")}</p>

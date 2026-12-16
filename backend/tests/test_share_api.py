@@ -85,7 +85,7 @@ def test_create_errors(api, config):
     sid = r.json()["id"]
     r = c.post(f"/api/v1/share/sessions/{sid}/files", json={"file_ids": [ids["b.txt"]]})
     assert r.status_code == 422
-    assert c.delete("/api/v1/workspace").status_code == 200
+    c.app.state.ctx.purge.unlink_workspace()
     r = c.post("/api/v1/share/sessions", json={"direction": "receive"})
     assert r.status_code == 409 and r.json()["error"]["code"] == "WORKSPACE_NOT_SET"
 
