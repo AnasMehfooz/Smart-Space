@@ -114,7 +114,6 @@ export const hideQuick = () => ifDesktop("quick_hide");
 export const resizeQuick = (height) => ifDesktop("quick_resize", { height });
 export const quickShortcut = () => (isDesktop() ? invoke("quick_shortcut") : Promise.resolve("Alt+Space"));
 export const showInApp = (fileId, relPath) => ifDesktop("show_in_app", { fileId, relPath });
-export const toggleQuick = () => ifDesktop("quick_toggle");
 export const getAutostart = () => invoke("get_autostart");
 export const setAutostart = (enabled) => invoke("set_autostart", { enabled });
 

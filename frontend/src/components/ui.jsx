@@ -4,7 +4,6 @@ import { animate, motion } from "motion/react";
 
 export const ease = [0.22, 1, 0.36, 1];
 export const spring = { type: "spring", stiffness: 380, damping: 32 };
-export const softSpring = { type: "spring", stiffness: 220, damping: 26 };
 
 /** Words slide up out of a mask, one after another. Replays when the text changes (e.g. language). */
 export function Reveal({ text, className = "", delay = 0, step = 0.07 }) {
@@ -66,7 +65,7 @@ const TINTS = {
   tif: "#8b5cf6",
   tiff: "#8b5cf6",
 };
-export const tintFor = (ext) => TINTS[(ext || "").toLowerCase()] || "#64748b";
+const tintFor = (ext) => TINTS[(ext || "").toLowerCase()] || "#64748b";
 
 export function FileTile({ ext, size = 40 }) {
   const label = (ext || "?").replace(/^\./, "").slice(0, 4).toUpperCase();

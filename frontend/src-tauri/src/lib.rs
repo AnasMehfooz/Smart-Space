@@ -47,7 +47,6 @@ pub fn run() {
             commands::show_in_app,
             commands::get_autostart,
             commands::set_autostart,
-            commands::quick_toggle,
             commands::open_data_folder,
             theme::system_theme
         ])
