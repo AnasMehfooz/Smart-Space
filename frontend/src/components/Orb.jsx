@@ -1,6 +1,7 @@
 // The 3D hero: an iridescent core (your space) with your files orbiting it as little paper cards.
 // It swirls faster while you type, while Smart Space reads files, or while it answers.
 // Its colours are the Windows accent shades, so it changes with Settings > Personalization > Colors.
+// It draws nothing while the window is hidden (in the tray or minimised), so it costs no GPU there.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { ContactShadows, Environment, Lightformer, MeshDistortMaterial, RoundedBox } from "@react-three/drei";
@@ -8,6 +9,17 @@ import * as THREE from "three";
 import { palette } from "../theme";
 
 const tintsOf = (p) => [p.base, p.light1, p.dark1, p.light2, p.base, p.light1];
+
+/** True while the page is on screen. */
+function usePageVisible() {
+  const [visible, setVisible] = useState(() => document.visibilityState === "visible");
+  useEffect(() => {
+    const update = () => setVisible(document.visibilityState === "visible");
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  return visible;
+}
 
 /** A band of accent shades that fades to white at the poles. */
 function iridescentTexture(p) {
@@ -145,6 +157,7 @@ function Rig({ children, calm }) {
 export default function Orb({ files = 10, active = false, calm = false, onReady, fallback = null }) {
   const count = Math.max(6, Math.min(16, files || 0));
   const [colors, setColors] = useState(palette);
+  const visible = usePageVisible();
   useEffect(() => {
     const update = () => setColors(palette());
     window.addEventListener("system-theme", update);
@@ -153,6 +166,7 @@ export default function Orb({ files = 10, active = false, calm = false, onReady,
   return (
     <Canvas
       className="orb-canvas"
+      frameloop={visible ? "always" : "never"}
       dpr={[1, 2]}
       camera={{ position: [0, 0.35, 8.2], fov: 32 }}
       gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
