@@ -108,32 +108,6 @@
         ]
       }
     },
-    "/api/v1/system/hardware/scan": {
-      "post": {
-        "tags": [
-          "system"
-        ],
-        "summary": "Hardware Scan",
-        "operationId": "hardware_scan_api_v1_system_hardware_scan_post",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HardwareOut"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
-      }
-    },
     "/api/v1/models/catalog": {
       "get": {
         "tags": [
@@ -164,32 +138,6 @@
         ]
       }
     },
-    "/api/v1/models/recommendations": {
-      "get": {
-        "tags": [
-          "models"
-        ],
-        "summary": "Recommendations",
-        "operationId": "recommendations_api_v1_models_recommendations_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RecommendationsOut"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
-      }
-    },
     "/api/v1/models/downloads/events": {
       "get": {
         "tags": [
@@ -203,84 +151,6 @@
             "content": {
               "application/json": {
                 "schema": {}
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
-      }
-    },
-    "/api/v1/models/llm/status": {
-      "get": {
-        "tags": [
-          "models"
-        ],
-        "summary": "Llm Status",
-        "operationId": "llm_status_api_v1_models_llm_status_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LlmStatusOut"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
-      }
-    },
-    "/api/v1/models/llm/start": {
-      "post": {
-        "tags": [
-          "models"
-        ],
-        "summary": "Start llama-server with the active LLM (poll /models/llm/status)",
-        "operationId": "llm_start_api_v1_models_llm_start_post",
-        "responses": {
-          "202": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LlmStatusOut"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
-      }
-    },
-    "/api/v1/models/llm/stop": {
-      "post": {
-        "tags": [
-          "models"
-        ],
-        "summary": "Llm Stop",
-        "operationId": "llm_stop_api_v1_models_llm_stop_post",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LlmStatusOut"
-                }
               }
             }
           }
@@ -448,51 +318,6 @@
         }
       }
     },
-    "/api/v1/models/{model_id}": {
-      "delete": {
-        "tags": [
-          "models"
-        ],
-        "summary": "Delete model files (not the active model)",
-        "operationId": "delete_api_v1_models__model_id__delete",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "model_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Model Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/workspace": {
       "get": {
         "tags": [
@@ -559,56 +384,6 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
-      },
-      "delete": {
-        "tags": [
-          "workspace"
-        ],
-        "summary": "Unlink the workspace and delete the whole index",
-        "operationId": "delete_workspace_api_v1_workspace_delete",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PurgeResultOut"
-                }
-              }
-            }
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ]
-      }
-    },
-    "/api/v1/workspace/stats": {
-      "get": {
-        "tags": [
-          "workspace"
-        ],
-        "summary": "Stats",
-        "operationId": "stats_api_v1_workspace_stats_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/WorkspaceStatsOut"
                 }
               }
             }
@@ -721,66 +496,6 @@
         "responses": {
           "204": {
             "description": "Successful Response"
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/files/tree": {
-      "get": {
-        "tags": [
-          "files"
-        ],
-        "summary": "Lazy folder listing (direct children of `parent`)",
-        "operationId": "tree_api_v1_files_tree_get",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "parent",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "Relative folder; empty = root",
-              "title": "Parent"
-            },
-            "description": "Relative folder; empty = root"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/TreeNode"
-                  },
-                  "title": "Response Tree Api V1 Files Tree Get"
-                }
-              }
-            }
           },
           "422": {
             "description": "Validation Error",
@@ -1222,63 +937,6 @@
         }
       }
     },
-    "/api/v1/files/{file_id}/tags": {
-      "put": {
-        "tags": [
-          "files"
-        ],
-        "summary": "Replace the user tags of a file",
-        "operationId": "put_tags_api_v1_files__file_id__tags_put",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "file_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "File Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TagsIn"
-              }
-            }
-          }
-        },
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FileDetailOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/files/{file_id}/index": {
       "delete": {
         "tags": [
@@ -1454,77 +1112,6 @@
             "HTTPBearer": []
           }
         ]
-      }
-    },
-    "/api/v1/index/errors": {
-      "get": {
-        "tags": [
-          "index"
-        ],
-        "summary": "Files in error or skipped, with reason",
-        "operationId": "errors_api_v1_index_errors_get",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "include_skipped",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "default": true,
-              "title": "Include Skipped"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 200,
-              "minimum": 1,
-              "default": 50,
-              "title": "Limit"
-            }
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "default": 0,
-              "title": "Offset"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Page_IndexErrorItem_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
       }
     },
     "/api/v1/index/events": {
@@ -1707,28 +1294,6 @@
             }
           }
         }
-      },
-      "delete": {
-        "tags": [
-          "chat"
-        ],
-        "summary": "Delete all sessions",
-        "operationId": "delete_all_api_v1_chat_sessions_delete",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
       }
     },
     "/api/v1/chat/sessions/{session_id}": {
@@ -1754,61 +1319,6 @@
             }
           }
         ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ChatSessionDetailOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      },
-      "patch": {
-        "tags": [
-          "chat"
-        ],
-        "summary": "Rename",
-        "operationId": "rename_api_v1_chat_sessions__session_id__patch",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "session_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "Session Id"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ChatRenameIn"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -2046,67 +1556,6 @@
         ]
       }
     },
-    "/api/v1/privacy/audit": {
-      "get": {
-        "tags": [
-          "privacy"
-        ],
-        "summary": "Audit",
-        "operationId": "audit_api_v1_privacy_audit_get",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "maximum": 200,
-              "minimum": 1,
-              "default": 50,
-              "title": "Limit"
-            }
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "default": 0,
-              "title": "Offset"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Page_AuditItem_"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/v1/privacy/export": {
       "get": {
         "tags": [
@@ -2210,7 +1659,7 @@
         "tags": [
           "share"
         ],
-        "summary": "The PC's Wi-Fi address(es), the share port, and whether sharing is possible",
+        "summary": "Whether this PC is on a network and whether sharing is possible",
         "operationId": "network_api_v1_share_network_get",
         "responses": {
           "200": {
@@ -2236,7 +1685,7 @@
         "tags": [
           "share"
         ],
-        "summary": "Start a share (send: file_ids) or a receive; starts the share server",
+        "summary": "Start a share (send: file_ids) or a receive; starts the connection server",
         "operationId": "create_session_api_v1_share_sessions_post",
         "requestBody": {
           "content": {
@@ -2327,7 +1776,7 @@
         "tags": [
           "share"
         ],
-        "summary": "Done / Cancel: ends running transfers, deletes unfinished uploads, stops the share server after the last session",
+        "summary": "Done / Cancel: ends running transfers, deletes unfinished uploads",
         "operationId": "close_session_api_v1_share_sessions__session_id__delete",
         "security": [
           {
@@ -2362,13 +1811,13 @@
         }
       }
     },
-    "/api/v1/share/sessions/{session_id}/files": {
+    "/api/v1/share/sessions/{session_id}/keepalive": {
       "post": {
         "tags": [
           "share"
         ],
-        "summary": "Add files (send only)",
-        "operationId": "add_files_api_v1_share_sessions__session_id__files_post",
+        "summary": "The app still shows this share (hold: true). Send at least every 30 s; it ends 90 s after the last",
+        "operationId": "keepalive_api_v1_share_sessions__session_id__keepalive_post",
         "security": [
           {
             "HTTPBearer": []
@@ -2385,82 +1834,9 @@
             }
           }
         ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ShareFilesIn"
-              }
-            }
-          }
-        },
         "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ShareSessionOut"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/share/sessions/{session_id}/files/{file_id}": {
-      "delete": {
-        "tags": [
-          "share"
-        ],
-        "summary": "Remove one file before it is downloaded (send only)",
-        "operationId": "remove_file_api_v1_share_sessions__session_id__files__file_id__delete",
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "session_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Session Id"
-            }
-          },
-          {
-            "name": "file_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "title": "File Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ShareSessionOut"
-                }
-              }
-            }
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -2642,26 +2018,6 @@
             }
           },
           {
-            "name": "mode",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "enum": [
-                    "lan",
-                    "anywhere"
-                  ],
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Mode"
-            }
-          },
-          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -2731,7 +2087,7 @@
         "tags": [
           "share"
         ],
-        "summary": "SSE: peer_joined, offer, transfer_started, transfer_progress, transfer_paused, transfer_done, transfer_failed, code_locked, session_expired, session_closed",
+        "summary": "SSE: peer_joined, offer, peer_connection, peer_offline, transfer_started, transfer_progress, transfer_paused, transfer_done, transfer_failed, code_locked, anywhere_down, link_ready, session_expired, session_closed",
         "operationId": "events_api_v1_share_events_get",
         "responses": {
           "200": {
@@ -2813,136 +2169,6 @@
           "reindex"
         ],
         "title": "ActivateOut"
-      },
-      "Alternative": {
-        "properties": {
-          "id": {
-            "type": "string",
-            "title": "Id"
-          },
-          "role": {
-            "type": "string",
-            "title": "Role"
-          },
-          "display_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Display Name"
-          },
-          "size_bytes": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Size Bytes"
-          },
-          "fits_hardware": {
-            "type": "boolean",
-            "title": "Fits Hardware"
-          },
-          "note": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Note"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status",
-            "description": "not_installed / downloading / installed / failed"
-          },
-          "local_copy": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Local Copy",
-            "description": "Folder of a copy already on this PC (reused instead of downloading); null if none"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "role",
-          "fits_hardware"
-        ],
-        "title": "Alternative"
-      },
-      "AuditItem": {
-        "properties": {
-          "id": {
-            "type": "integer",
-            "title": "Id"
-          },
-          "scope": {
-            "type": "string",
-            "title": "Scope"
-          },
-          "target": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target"
-          },
-          "items_deleted": {
-            "type": "integer",
-            "title": "Items Deleted"
-          },
-          "bytes_freed": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Bytes Freed"
-          },
-          "performed_at": {
-            "type": "string",
-            "title": "Performed At"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "scope",
-          "items_deleted",
-          "performed_at"
-        ],
-        "title": "AuditItem"
       },
       "BatteryOut": {
         "properties": {
@@ -3070,21 +2296,6 @@
           "created_at"
         ],
         "title": "ChatMessageOut"
-      },
-      "ChatRenameIn": {
-        "properties": {
-          "title": {
-            "type": "string",
-            "maxLength": 200,
-            "minLength": 1,
-            "title": "Title"
-          }
-        },
-        "type": "object",
-        "required": [
-          "title"
-        ],
-        "title": "ChatRenameIn"
       },
       "ChatSessionDetailOut": {
         "properties": {
@@ -3993,61 +3204,6 @@
         ],
         "title": "HealthOut"
       },
-      "IndexErrorItem": {
-        "properties": {
-          "id": {
-            "type": "integer",
-            "title": "Id"
-          },
-          "rel_path": {
-            "type": "string",
-            "title": "Rel Path"
-          },
-          "name": {
-            "type": "string",
-            "title": "Name"
-          },
-          "status": {
-            "type": "string",
-            "title": "Status"
-          },
-          "skip_reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Skip Reason"
-          },
-          "error_message": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error Message"
-          },
-          "updated_at": {
-            "type": "string",
-            "title": "Updated At"
-          }
-        },
-        "type": "object",
-        "required": [
-          "id",
-          "rel_path",
-          "name",
-          "status",
-          "updated_at"
-        ],
-        "title": "IndexErrorItem"
-      },
       "IndexStatusOut": {
         "properties": {
           "state": {
@@ -4144,107 +3300,6 @@
           "summaries_pending"
         ],
         "title": "IndexStatusOut"
-      },
-      "LlmStatusOut": {
-        "properties": {
-          "state": {
-            "type": "string",
-            "enum": [
-              "stopped",
-              "starting",
-              "ready",
-              "error"
-            ],
-            "title": "State"
-          },
-          "model_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Model Id"
-          },
-          "ctx": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Ctx"
-          },
-          "gpu_layers": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Gpu Layers"
-          },
-          "backend": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Backend"
-          },
-          "device": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Device"
-          },
-          "vram_used_mb": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Vram Used Mb"
-          },
-          "error": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Error"
-          },
-          "external": {
-            "type": "boolean",
-            "title": "External",
-            "default": false
-          }
-        },
-        "type": "object",
-        "required": [
-          "state"
-        ],
-        "title": "LlmStatusOut"
       },
       "ModelOut": {
         "properties": {
@@ -4436,37 +3491,6 @@
         ],
         "title": "ModelOut"
       },
-      "Page_AuditItem_": {
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/AuditItem"
-            },
-            "type": "array",
-            "title": "Items"
-          },
-          "total": {
-            "type": "integer",
-            "title": "Total"
-          },
-          "limit": {
-            "type": "integer",
-            "title": "Limit"
-          },
-          "offset": {
-            "type": "integer",
-            "title": "Offset"
-          }
-        },
-        "type": "object",
-        "required": [
-          "items",
-          "total",
-          "limit",
-          "offset"
-        ],
-        "title": "Page[AuditItem]"
-      },
       "Page_ChatSessionOut_": {
         "properties": {
           "items": {
@@ -4559,37 +3583,6 @@
           "offset"
         ],
         "title": "Page[FileListItem]"
-      },
-      "Page_IndexErrorItem_": {
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/IndexErrorItem"
-            },
-            "type": "array",
-            "title": "Items"
-          },
-          "total": {
-            "type": "integer",
-            "title": "Total"
-          },
-          "limit": {
-            "type": "integer",
-            "title": "Limit"
-          },
-          "offset": {
-            "type": "integer",
-            "title": "Offset"
-          }
-        },
-        "type": "object",
-        "required": [
-          "items",
-          "total",
-          "limit",
-          "offset"
-        ],
-        "title": "Page[IndexErrorItem]"
       },
       "Page_ShareTransferOut_": {
         "properties": {
@@ -4779,83 +3772,6 @@
           "bytes_freed"
         ],
         "title": "PurgeResultOut"
-      },
-      "RecommendationsOut": {
-        "properties": {
-          "tier": {
-            "type": "integer",
-            "title": "Tier"
-          },
-          "ctx_cap": {
-            "type": "integer",
-            "title": "Ctx Cap"
-          },
-          "recommended": {
-            "$ref": "#/components/schemas/RecommendedSet"
-          },
-          "alternatives": {
-            "items": {
-              "$ref": "#/components/schemas/Alternative"
-            },
-            "type": "array",
-            "title": "Alternatives"
-          },
-          "warnings": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Warnings"
-          }
-        },
-        "type": "object",
-        "required": [
-          "tier",
-          "ctx_cap",
-          "recommended",
-          "alternatives",
-          "warnings"
-        ],
-        "title": "RecommendationsOut"
-      },
-      "RecommendedSet": {
-        "properties": {
-          "embedding": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Embedding"
-          },
-          "llm": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Llm"
-          },
-          "ocr": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Ocr"
-          }
-        },
-        "type": "object",
-        "title": "RecommendedSet"
       },
       "SearchFilters": {
         "properties": {
@@ -5165,19 +4081,6 @@
             ],
             "title": "Language"
           },
-          "quick_search_shortcut": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 64,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Quick Search Shortcut"
-          },
           "max_file_size_mb": {
             "anyOf": [
               {
@@ -5203,17 +4106,6 @@
               }
             ],
             "title": "Max Pdf Pages"
-          },
-          "index_on_battery": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Index On Battery"
           },
           "index_cpu_threads": {
             "anyOf": [
@@ -5315,7 +4207,7 @@
             ],
             "title": "Rag Top K"
           },
-          "autostart": {
+          "sharing_enabled": {
             "anyOf": [
               {
                 "type": "boolean"
@@ -5324,7 +4216,7 @@
                 "type": "null"
               }
             ],
-            "title": "Autostart"
+            "title": "Sharing Enabled"
           }
         },
         "additionalProperties": false,
@@ -5397,48 +4289,8 @@
         ],
         "title": "ShareFileOut"
       },
-      "ShareFilesIn": {
-        "properties": {
-          "file_ids": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array",
-            "maxItems": 500,
-            "minItems": 1,
-            "title": "File Ids"
-          }
-        },
-        "type": "object",
-        "required": [
-          "file_ids"
-        ],
-        "title": "ShareFilesIn"
-      },
       "ShareNetworkOut": {
         "properties": {
-          "addresses": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Addresses"
-          },
-          "preferred": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Preferred"
-          },
-          "port": {
-            "type": "integer",
-            "title": "Port"
-          },
           "connected": {
             "type": "boolean",
             "title": "Connected"
@@ -5453,8 +4305,6 @@
         },
         "type": "object",
         "required": [
-          "addresses",
-          "port",
           "connected",
           "pc_name",
           "anywhere"
@@ -5485,7 +4335,6 @@
               {
                 "type": "string",
                 "enum": [
-                  "lan",
                   "direct",
                   "relay"
                 ]
@@ -5507,15 +4356,6 @@
       },
       "ShareSessionIn": {
         "properties": {
-          "mode": {
-            "type": "string",
-            "enum": [
-              "lan",
-              "anywhere"
-            ],
-            "title": "Mode",
-            "default": "lan"
-          },
           "direction": {
             "type": "string",
             "enum": [
@@ -5538,6 +4378,20 @@
               }
             ],
             "title": "File Ids"
+          },
+          "network": {
+            "type": "string",
+            "enum": [
+              "local",
+              "internet"
+            ],
+            "title": "Network",
+            "default": "internet"
+          },
+          "hold": {
+            "type": "boolean",
+            "title": "Hold",
+            "default": false
           }
         },
         "type": "object",
@@ -5551,14 +4405,6 @@
           "id": {
             "type": "string",
             "title": "Id"
-          },
-          "mode": {
-            "type": "string",
-            "enum": [
-              "lan",
-              "anywhere"
-            ],
-            "title": "Mode"
           },
           "direction": {
             "type": "string",
@@ -5590,28 +4436,6 @@
             ],
             "title": "Url"
           },
-          "qr_url": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Qr Url"
-          },
-          "code": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Code"
-          },
           "expires_at": {
             "type": "string",
             "title": "Expires At"
@@ -5640,17 +4464,35 @@
               }
             ],
             "title": "Save Folder"
+          },
+          "network": {
+            "type": "string",
+            "enum": [
+              "local",
+              "internet"
+            ],
+            "title": "Network"
+          },
+          "hold": {
+            "type": "boolean",
+            "title": "Hold",
+            "default": false
+          },
+          "link_ready": {
+            "type": "boolean",
+            "title": "Link Ready",
+            "default": true
           }
         },
         "type": "object",
         "required": [
           "id",
-          "mode",
           "direction",
           "status",
           "expires_at",
           "files",
-          "peers"
+          "peers",
+          "network"
         ],
         "title": "ShareSessionOut"
       },
@@ -5939,113 +4781,6 @@
         ],
         "title": "TagOut"
       },
-      "TagsIn": {
-        "properties": {
-          "tags": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "maxItems": 50,
-            "title": "Tags"
-          }
-        },
-        "type": "object",
-        "title": "TagsIn"
-      },
-      "TreeNode": {
-        "properties": {
-          "name": {
-            "type": "string",
-            "title": "Name"
-          },
-          "rel_path": {
-            "type": "string",
-            "title": "Rel Path"
-          },
-          "type": {
-            "type": "string",
-            "enum": [
-              "dir",
-              "file"
-            ],
-            "title": "Type"
-          },
-          "file_id": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "File Id"
-          },
-          "status": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Status"
-          },
-          "skip_reason": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Skip Reason"
-          },
-          "child_count": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Child Count"
-          },
-          "file_count": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "File Count"
-          },
-          "indexed_count": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Indexed Count"
-          }
-        },
-        "type": "object",
-        "required": [
-          "name",
-          "rel_path",
-          "type"
-        ],
-        "title": "TreeNode"
-      },
       "ValidationError": {
         "properties": {
           "loc": {
@@ -6189,58 +4924,6 @@
           "counts"
         ],
         "title": "WorkspaceOut"
-      },
-      "WorkspaceStatsOut": {
-        "properties": {
-          "files_total": {
-            "type": "integer",
-            "title": "Files Total"
-          },
-          "by_status": {
-            "additionalProperties": {
-              "type": "integer"
-            },
-            "type": "object",
-            "title": "By Status"
-          },
-          "by_ext": {
-            "additionalProperties": {
-              "type": "integer"
-            },
-            "type": "object",
-            "title": "By Ext"
-          },
-          "by_kind": {
-            "additionalProperties": {
-              "type": "integer"
-            },
-            "type": "object",
-            "title": "By Kind"
-          },
-          "chunks": {
-            "type": "integer",
-            "title": "Chunks"
-          },
-          "summaries": {
-            "type": "integer",
-            "title": "Summaries"
-          },
-          "size_bytes": {
-            "type": "integer",
-            "title": "Size Bytes"
-          }
-        },
-        "type": "object",
-        "required": [
-          "files_total",
-          "by_status",
-          "by_ext",
-          "by_kind",
-          "chunks",
-          "summaries",
-          "size_bytes"
-        ],
-        "title": "WorkspaceStatsOut"
       }
     },
     "securitySchemes": {

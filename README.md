@@ -44,7 +44,10 @@ No cloud, no account, no telemetry: the app only goes online when you download a
 - **Fits your hardware.** It checks CPU, RAM and GPU, places the PC in one of five tiers, and recommends models
   that run well on it. Models already on the PC are reused instead of downloaded again.
 - **Pauses by itself** on battery or when other programs need the CPU.
-- **Privacy page.** See everything the app stored, delete any part of it, and see the deletion history.
+- **Share and receive files** with a phone or another PC through a link, end-to-end encrypted, on the same Wi-Fi
+  or over the internet. Nothing to install on the other device; nothing moves until you accept.
+- **Privacy in Settings.** See everything the app stored, delete it, download it as a file, and pick folders the
+  app should skip.
 
 ## Privacy by design
 
@@ -96,17 +99,16 @@ uv --directory backend sync --python 3.11
 # llama.cpp server, pinned build, SHA-256 verified (goes to backend\bin\llama)
 powershell -ExecutionPolicy Bypass -File scripts\fetch_llama_server.ps1
 
-# Optional: demo folder with German and English documents, photos and a scanned PDF
-powershell -ExecutionPolicy Bypass -File scripts\make_demo_workspace.ps1
+# cloudflared for Share Anywhere, pinned and SHA-256 verified (goes to backend\bin)
+powershell -ExecutionPolicy Bypass -File scripts\fetch_cloudflared.ps1
 
-# Desktop app: starts the backend from source by itself
-cd frontend
-npm install
-npm run tauri dev
+# Desktop app: installs the frontend packages once, then starts the app and the backend from source
+powershell -ExecutionPolicy Bypass -File scripts\start-app.ps1
 ```
 
 In development the app runs the Python backend with `uv` on port 8765 (token `dev`) and keeps its data in
-`C:\SmartSpaceDemo`. Only one Smart Space can run at a time (dev or installed), so quit the other one first.
+`%APPDATA%\SmartSpace` (`-DataDir D:\somewhere` uses another folder). Only one Smart Space can run at a time (dev or
+installed), so quit the other one from the tray first.
 
 ### Backend on its own
 
@@ -120,7 +122,7 @@ Open **http://127.0.0.1:8765/docs**, click **Authorize**, enter `dev`, and try t
 H="Authorization: Bearer dev"; B=http://127.0.0.1:8765/api/v1; J="Content-Type: application/json"
 curl -X POST -H "$H" $B/models/emb-mini/download             # 252 MB, activates itself when done
 curl -X POST -H "$H" $B/models/llm-3b/download               # 2.1 GB
-curl -X PUT  -H "$H" -H "$J" -d '{"root_path":"C:/path/to/Smart-Space/demo_workspace"}' $B/workspace
+curl -X PUT  -H "$H" -H "$J" -d '{"root_path":"C:/Users/you/Documents"}' $B/workspace
 curl -X POST -H "$H" $B/index/start
 curl -H "$H" $B/index/status
 curl -X POST -H "$H" -H "$J" -d '{"query":"rental contract"}' $B/search
@@ -278,8 +280,8 @@ The backend tests (about 110 cases) run offline with a small test embedder and a
 They cover the chunker, search ranking, hardware tiers, GPU memory planning, path safety, every file extractor,
 the API contract, resumable downloads, the purge safety guarantee, and a full end-to-end run.
 
-The desktop app is tested by hand with [docs/TESTING_GUIDE.md](docs/TESTING_GUIDE.md), and every change must pass
-the production build (`cd frontend` → `npx vite build`). Automated frontend tests and CI are planned.
+The share server has its own tests (`cd share-server` → `uv run pytest -q`). The frontend has unit tests
+(`cd frontend` → `npm test`), and every change must pass the production build (`npx vite build`). CI is planned.
 
 ## Repository structure
 
@@ -287,16 +289,17 @@ the production build (`cd frontend` → `npx vite build`). Automated frontend te
 Smart-Space/
 ├── backend/                 FastAPI backend (Python 3.11)
 │   ├── app/                 API routes, services, schemas, prompts, model catalog
-│   └── tests/               pytest suite, demo data, stand-in LLM, search eval
-├── frontend/                Desktop app
-│   ├── src/                 React UI: pages, components, features (API + hooks), lib
-│   ├── src-tauri/           Rust shell: backend sidecar, windows, tray, shortcut, installer config
+│   ├── app/share_page/      the page the other device opens when you share
+│   └── tests/               pytest suite, fixtures, stand-in LLM, search eval
+├── share-server/            connection server for sharing (rooms, signaling), run by the backend on this PC
+├── frontend/                Desktop app (Windows 11 style, dark and light)
+│   ├── src/                 React UI: Home, Chat, Share, Settings; components; api.js; i18n (EN/DE)
+│   ├── src-tauri/           Rust shell: backend sidecar, windows, tray, shortcut, autostart, installer config
+│   ├── tests/               node --test unit tests
 │   └── scripts/             build-installer.ps1
-├── scripts/                 Backend dev server, llama.cpp download, demo data, backend build
-├── docs/                    Architecture, backlog, workflow, API guide and contract, testing guide
-├── PRODUCT.md               Product brief
-├── DESIGN.md                Visual design system
-└── CHANGELOG.md             Changes per version
+├── scripts/                 start-app.ps1, backend dev server, llama.cpp and cloudflared downloads, backend build
+├── docs/                    API guide and contract
+└── PRODUCT.md               Product brief
 ```
 
 ## How we work
@@ -319,9 +322,8 @@ Details, including reviews, labels, meetings and the release checklist, are in [
 | [docs/BACKLOG.md](docs/BACKLOG.md) | Epics and tickets |
 | [docs/WORKFLOW.md](docs/WORKFLOW.md) | Git, tickets, reviews, versions, communication |
 | [docs/API.md](docs/API.md) · [docs/openapi.json](docs/openapi.json) | Backend API guide and contract |
-| [docs/TESTING_GUIDE.md](docs/TESTING_GUIDE.md) | Step-by-step test on the demo PC |
 | [backend/README.md](backend/README.md) | Backend setup, configuration, packaging, design decisions |
-| [PRODUCT.md](PRODUCT.md) · [DESIGN.md](DESIGN.md) | Product brief and design system |
+| [PRODUCT.md](PRODUCT.md) | Product brief |
 
 ## Roadmap
 
@@ -335,11 +337,10 @@ Details, including reviews, labels, meetings and the release checklist, are in [
 - [ ] Quick view: preview images, PDFs, text and media inside the app
 - [ ] Auto-pause for games and GPU-heavy apps; low priority for background work
 - [ ] Auto-updater and a signed installer
-- [ ] Chat history, exclusions, tags and "can't be read" list in the app (backend ready)
+- [ ] Chat history and tags in the app (backend ready)
 - [ ] Choose a model set; CUDA engine as an optional download
-- [ ] Light theme and German interface
 - [ ] macOS version
-- [ ] Automated frontend tests and CI
+- [ ] CI
 
 ## Team
 
