@@ -173,7 +173,7 @@ class ModelManager:
                 f"Low disk space: the recommended models need about {need_bytes * 1.5 / 2**30:.1f} GB free."
             )
         battery = hw.get("battery") or {}
-        if battery.get("present") and not battery.get("plugged") and not self.ctx.settings.get("index_on_battery"):
+        if battery.get("present") and not battery.get("plugged"):
             warnings.append("On battery: indexing is paused.")
         if not hw.get("cpu_avx2", True):
             warnings.append("This CPU has no AVX2: AI features will be slow.")

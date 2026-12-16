@@ -448,7 +448,10 @@ html.quick-window body { background: var(--flyout); overflow: hidden; }
 .set-ctrl { display: flex; align-items: center; gap: 8px; flex: none; max-width: 50%; }
 .set-models { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .set-models .chip { cursor: default; height: 28px; padding: 0 10px; font-size: 12.5px; }
-.set-kbd { font: 12px var(--mono); padding: 4px 8px; border-radius: 4px; border: 1px solid var(--control-edge); border-bottom-color: var(--control-bottom); background: var(--control); }
+.set-note {
+  margin: 10px 4px 0;
+  max-width: 72ch;
+}
 .switch { position: relative; width: 40px; height: 20px; flex: none; border-radius: 10px; border: 1px solid var(--muted); background: transparent; cursor: pointer; padding: 0; transition: background 0.15s, border-color 0.15s; }
 .switch-knob { position: absolute; top: 3px; left: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--muted); transition: transform 0.15s, width 0.1s; }
 .switch:hover .switch-knob { width: 14px; }

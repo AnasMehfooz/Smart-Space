@@ -106,7 +106,7 @@ export const pickFolder = () => invoke("pick_folder");
 export const openFile = (path) => invoke("open_file", { path });
 export const revealFile = (path) => invoke("reveal_in_folder", { path });
 
-// The shell (frontend/src-tauri, 45bf600) adds a tray, a quick-search window on Alt+Space and a close question.
+// The shell (frontend/src-tauri) adds a tray, Start with Windows and a quick-search window on Alt+Space.
 /** The quick-search window loads /quick from the same dev server. */
 export const isQuickWindow = () => typeof window !== "undefined" && window.location.pathname.startsWith("/quick");
 const ifDesktop = (cmd, args) => (isDesktop() ? invoke(cmd, args) : Promise.resolve(null));
@@ -115,8 +115,8 @@ export const resizeQuick = (height) => ifDesktop("quick_resize", { height });
 export const quickShortcut = () => (isDesktop() ? invoke("quick_shortcut") : Promise.resolve("Alt+Space"));
 export const showInApp = (fileId, relPath) => ifDesktop("show_in_app", { fileId, relPath });
 export const toggleQuick = () => ifDesktop("quick_toggle");
-export const hideMain = () => ifDesktop("hide_main");
-export const quitApp = () => ifDesktop("quit_app");
+export const getAutostart = () => invoke("get_autostart");
+export const setAutostart = (enabled) => invoke("set_autostart", { enabled });
 
 /** Listens to an event the shell sends to this window ("close-requested", "show-file"). Returns unsubscribe. */
 export function onShellEvent(name, cb) {

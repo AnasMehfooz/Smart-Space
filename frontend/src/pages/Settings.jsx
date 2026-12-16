@@ -1,9 +1,10 @@
-// Settings: everything the user can set in one place (folder, AI models, reading, sharing, language, desktop),
-// then the privacy part (what is stored, delete the index, read the folder again).
+// Settings: everything the user can set in one place (folder, AI models, summaries, sharing, language, start with
+// Windows), then the privacy part (what is stored, delete the index, read the folder again).
+import { useEffect } from "react";
 import { motion } from "motion/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Cpu, FolderOpen, Keyboard, Languages, Monitor, Palette, Share2, Sparkles } from "lucide-react";
-import { api, catalogList, isDesktop, openFile, pickFolder, quickShortcut } from "../api";
+import { Cpu, FolderOpen, Languages, Power, Share2, Sparkles } from "lucide-react";
+import { api, catalogList, getAutostart, isDesktop, onShellEvent, openFile, pickFolder, quickShortcut, setAutostart } from "../api";
 import { useI18n } from "../i18n";
 import { useToast } from "../store";
 import { InView, Reveal, Segmented, Spinner } from "../components/ui";
@@ -25,17 +26,16 @@ export default function Settings() {
       <Group title={t("settings.general")}>
         <FolderRow />
         <ModelsRow />
-        <ReadingRows />
+        <SummariesRow />
       </Group>
 
       <Group title={t("settings.sharing")}>
         <SharingRow />
       </Group>
 
-      <Group title={t("settings.app")}>
+      <Group title={t("settings.app")} note={<AppNote />}>
         <LanguageRow />
-        <Row icon={Palette} title={t("settings.theme")} sub={t("settings.themeSub")} />
-        <ShortcutRow />
+        {isDesktop() && <AutostartRow />}
       </Group>
 
       <Privacy />
@@ -43,13 +43,14 @@ export default function Settings() {
   );
 }
 
-function Group({ title, children }) {
+function Group({ title, note, children }) {
   return (
     <section className="section">
       <InView className="section-head">
         <h2 className="h2">{title}</h2>
       </InView>
       <InView className="set-list">{children}</InView>
+      {note}
     </section>
   );
 }
@@ -163,19 +164,14 @@ function ModelsRow() {
   );
 }
 
-function ReadingRows() {
+function SummariesRow() {
   const { t } = useI18n();
   const [s, set] = useSettings();
   if (!s) return null;
   return (
-    <>
-      <Row icon={Sparkles} title={t("settings.summaries")} sub={t("settings.summariesSub")}>
-        <Switch on={!!s.summaries_enabled} label={t("settings.summaries")} onChange={(v) => set({ summaries_enabled: v })} />
-      </Row>
-      <Row icon={Monitor} title={t("settings.battery")} sub={t("settings.batterySub")}>
-        <Switch on={!!s.index_on_battery} label={t("settings.battery")} onChange={(v) => set({ index_on_battery: v })} />
-      </Row>
-    </>
+    <Row icon={Sparkles} title={t("settings.summaries")} sub={t("settings.summariesSub")}>
+      <Switch on={!!s.summaries_enabled} label={t("settings.summaries")} onChange={(v) => set({ summaries_enabled: v })} />
+    </Row>
   );
 }
 
@@ -199,12 +195,29 @@ function LanguageRow() {
   );
 }
 
-function ShortcutRow() {
+/** Start with Windows, kept in step with the same switch in the tray menu. */
+function AutostartRow() {
   const { t } = useI18n();
-  const sc = useQuery({ queryKey: ["quick-shortcut"], queryFn: quickShortcut, staleTime: Infinity });
+  const qc = useQueryClient();
+  const toast = useToast();
+  const q = useQuery({ queryKey: ["autostart"], queryFn: getAutostart });
+  useEffect(() => onShellEvent("autostart-changed", (on) => qc.setQueryData(["autostart"], !!on)), [qc]);
+  const change = async (on) => {
+    try {
+      qc.setQueryData(["autostart"], await setAutostart(on));
+    } catch (e) {
+      toast.error(e, t("error"));
+    }
+  };
   return (
-    <Row icon={Keyboard} title={t("settings.quick")} sub={t("settings.quickSub")}>
-      <kbd className="set-kbd">{sc.data || "Alt+Space"}</kbd>
+    <Row icon={Power} title={t("settings.autostart")} sub={t("settings.autostartSub")}>
+      <Switch on={q.data === true} disabled={q.isLoading} label={t("settings.autostart")} onChange={change} />
     </Row>
   );
+}
+
+function AppNote() {
+  const { t } = useI18n();
+  const sc = useQuery({ queryKey: ["quick-shortcut"], queryFn: quickShortcut, staleTime: Infinity });
+  return <p className="muted small set-note">{t("settings.appNote", { shortcut: sc.data || "Alt+Space" })}</p>;
 }

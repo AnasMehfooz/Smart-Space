@@ -246,7 +246,8 @@ pieces in IndexedDB (verified with SHA-256) so a dropped connection resumes, and
 
 ## Settings (defaults)
 
-`language "en"`, `quick_search_shortcut "Alt+Space"`, `max_file_size_mb 100`, `max_pdf_pages 500`,
-`index_on_battery false`, `index_cpu_threads cores/2`, `summaries_enabled true` (false on tier 0),
-`llm_idle_unload_min 10`, `llm_preload false`, `chunk_target_chars 1600`, `chunk_overlap_chars 240`,
-`search_top_k 10`, `rag_top_k 6`, `autostart false`, `sharing_enabled false`. The shortcut, language and autostart are applied by the frontend/Tauri.
+`language "en"`, `max_file_size_mb 100`, `max_pdf_pages 500`, `index_cpu_threads cores/2`,
+`summaries_enabled true` (false on tier 0), `llm_idle_unload_min 10`, `llm_preload false`,
+`chunk_target_chars 1600`, `chunk_overlap_chars 240`, `search_top_k 10`, `rag_top_k 6`, `sharing_enabled false`.
+Reading new files pauses on battery and under heavy CPU load by itself. Start with Windows and the quick-search
+shortcut belong to the desktop app (tray menu, Settings), not to the backend.

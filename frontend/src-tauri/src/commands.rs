@@ -103,18 +103,6 @@ pub fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<bool, Strin
 
 // ---------------------------------------------------------------- main window, data folder
 
-/// Closing the window: keep Smart Space running in the tray.
-#[tauri::command]
-pub fn hide_main(app: tauri::AppHandle) {
-    crate::desktop::hide_main(&app);
-}
-
-/// Closing the window: quit Smart Space (stops the backend).
-#[tauri::command]
-pub fn quit_app(app: tauri::AppHandle) {
-    app.exit(0);
-}
-
 /// Opens (or closes) the quick-search widget, e.g. from the "Search  Alt+Space" button on Home.
 #[tauri::command]
 pub fn quick_toggle(app: tauri::AppHandle) {

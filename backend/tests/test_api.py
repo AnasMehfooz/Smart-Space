@@ -50,7 +50,7 @@ def test_settings_validation(client):
     auth(client)
     assert client.put("/api/v1/settings", json={"search_top_k": "ten"}).status_code == 422
     assert client.put("/api/v1/settings", json={"unknown_key": 1}).status_code == 422
-    assert client.put("/api/v1/settings", json={"index_on_battery": 1}).status_code == 422
+    assert client.put("/api/v1/settings", json={"summaries_enabled": 1}).status_code == 422
     r = client.put("/api/v1/settings", json={"chunk_target_chars": 800, "chunk_overlap_chars": 900})
     assert r.status_code == 422
     r = client.put("/api/v1/settings", json={"language": "de", "rag_top_k": 4})
