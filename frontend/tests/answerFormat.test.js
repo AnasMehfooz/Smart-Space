@@ -1,4 +1,4 @@
-// Run: node --test tests/   (from demo-v1/)
+// Run: npm test   (from frontend/)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseAnswer, inlineParts } from "../src/answerFormat.js";

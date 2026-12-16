@@ -1,4 +1,4 @@
-/* demo-v1: the MVP screens (header search, onboarding, file list, search, privacy). Builds on styles.css. */
+/* The screens (header, onboarding, file list, chat, share, settings). Builds on styles.css. */
 
 /* header with search */
 .nav { grid-template-columns: auto auto 1fr; gap: 16px; }

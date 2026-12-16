@@ -1,254 +1,213 @@
+// Privacy, shown as the last part of Settings (MVP plan B3): what is stored, purge the index with a typed DELETE, read the folder again.
 import { useState } from "react";
-import { useLocation, useNavigate } from "react-router";
-import { CloudOff, FolderLock, FolderOpen, Loader2, UserX } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { PageShell, Row, Section } from "@/components/settings/PageShell";
-import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { usePrivacyAudit, usePrivacyOverview, usePurge } from "@/features/privacy/hooks";
-import { useWorkspace } from "@/features/workspace/hooks";
-import { inTauri, openDataFolder } from "@/lib/tauri";
-import { formatBytes } from "@/lib/format";
-import { errorMessage } from "@/lib/errors";
+import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "motion/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { CloudOff, Cpu, Database, RotateCcw, Share2, ShieldCheck, Trash2 } from "lucide-react";
+import { api } from "../api";
+import { useI18n } from "../i18n";
+import { go, useToast } from "../store";
+import { Count, ease, InView, Spinner } from "../components/ui";
 
-const folderName = (p) => p?.split(/[\\/]/).filter(Boolean).pop() ?? p;
-const n = (x) => (x ?? 0).toLocaleString();
-
-const SCOPE_LABEL = {
-  index: "Search index",
-  file: "One file’s data",
-  chats: "Chat history",
-  models: "AI models",
-  everything: "Everything",
-};
-
-/**
- * Privacy: the promise, made checkable. What Smart Space keeps on this PC (with real counts and sizes),
- * where it lives, how to delete each part, and a record of past deletions.
- */
+/** The privacy part of Settings: the promises, what is stored, delete the index, read the folder again. */
 export default function Privacy() {
-  const location = useLocation();
-  const fromSetup = location.state?.from === "/onboarding";
-  const hasFolder = !!useWorkspace().data;
-  const overview = usePrivacyOverview();
-  const o = overview.data;
-  const [error, setError] = useState(null);
+  const { t, f } = useI18n();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const ov = useQuery({ queryKey: ["privacy"], queryFn: () => api("/privacy/overview") });
+  const [dialog, setDialog] = useState(false);
+  const [result, setResult] = useState(null);
+  const o = ov.data;
 
-  return (
-    <PageShell
-      title="Privacy"
-      lead="Smart Space runs entirely on this PC. This page shows exactly what it keeps, where, and how to delete it."
-      back={fromSetup ? { to: "/onboarding", label: "Back to setup" } : { to: "/", label: "Back to files" }}
-      showSettings={hasFolder && !fromSetup}
-    >
-      <Section id="promises" title="What Smart Space promises">
-        <Row
-          Icon={FolderLock}
-          title="Your files are only read"
-          description={
-            o?.workspace_root
-              ? `Nothing in ${folderName(o.workspace_root)} is ever changed, moved, deleted or uploaded.`
-              : "Nothing in your folder is ever changed, moved, deleted or uploaded."
-          }
-        />
-        <Row
-          Icon={UserX}
-          title="No account, no tracking"
-          description="There is no sign-in and no cloud. Smart Space sends no usage data anywhere."
-        />
-        <Row
-          Icon={CloudOff}
-          title="Internet only to download the AI models"
-          description="The models come from Hugging Face (huggingface.co), once. After that, search and chat work offline."
-        />
-      </Section>
-
-      {error && (
-        <p role="alert" className="mt-6 rounded-md border border-ink-pink/40 px-3 py-2 text-sm">
-          {error}
-        </p>
-      )}
-
-      <StoredSection o={o} loading={overview.isPending} onError={setError} />
-      <HistorySection />
-    </PageShell>
-  );
-}
-
-function StoredSection({ o, loading, onError }) {
-  const navigate = useNavigate();
-  const purge = usePurge();
-  const [confirm, setConfirm] = useState(null); // scope waiting for confirmation
-
-  const indexBytes = (o?.db_size_bytes ?? 0) + (o?.vectors_size_bytes ?? 0);
-  const total = indexBytes + (o?.models_size_bytes ?? 0) + (o?.logs_size_bytes ?? 0);
-
-  async function run(scope) {
-    onError(null);
+  const reindex = async () => {
     try {
-      await purge.mutateAsync(scope);
-      if (scope === "models" || scope === "everything") navigate("/", { replace: true }); // setup takes over
+      await api("/index/start", { method: "POST" });
+      toast.ok(t("privacy.reindexed"));
+      qc.invalidateQueries();
+      go("home");
     } catch (e) {
-      onError(errorMessage(e));
+      toast.error(e, t("error"));
     }
-  }
-
-  const dialogs = {
-    index: {
-      title: "Clear the search index?",
-      label: "Clear and read again",
-      body: (
-        <p>
-          Smart Space forgets what it learned about your files (summaries, tags and the search index) and reads the
-          folder again from scratch. Your files are not touched.
-        </p>
-      ),
-    },
-    chats: {
-      title: "Delete all chats?",
-      label: "Delete chats",
-      body: <p>All {n(o?.chat_sessions)} chats and their answers are deleted. This can’t be undone.</p>,
-    },
-    models: {
-      title: "Delete the AI models?",
-      label: "Delete models",
-      body: (
-        <p>
-          This frees {formatBytes(o?.models_size_bytes)}. Search and chat stop working until the models are downloaded
-          again; Smart Space takes you to that step.
-        </p>
-      ),
-    },
-    everything: {
-      title: "Delete everything Smart Space stored?",
-      label: "Delete everything",
-      body: (
-        <>
-          <p>
-            The search index, chats, AI models and logs are deleted ({formatBytes(total)}). Smart Space then starts setup
-            again.
-          </p>
-          <p>Your files{o?.workspace_root ? ` in ${o.workspace_root}` : ""} are not touched.</p>
-        </>
-      ),
-    },
   };
-  const d = confirm && dialogs[confirm];
+
+  const counts = o
+    ? [
+        ["privacy.files", o.files_indexed, `/ ${f.number(o.files_total)}`],
+        ["privacy.chunks", o.chunks],
+        ["privacy.vectors", o.vectors],
+        ["privacy.summaries", o.summaries],
+        ["privacy.tags", o.tags],
+        ["privacy.chats", o.chat_messages],
+      ]
+    : [];
+  const sizes = o
+    ? [
+        ["privacy.db", o.db_size_bytes],
+        ["privacy.vecSize", o.vectors_size_bytes],
+        ["privacy.models", o.models_size_bytes],
+        ["privacy.logs", o.logs_size_bytes],
+      ]
+    : [];
 
   return (
-    <Section
-      id="stored"
-      title="What is stored on this PC"
-      description={
-        o ? (
-          <>
-            Everything below lives in <span className="text-foreground">{o.data_dir}</span>, {formatBytes(total)} in
-            total.
-          </>
-        ) : null
-      }
-    >
-      {loading && <Row title="Loading…" />}
-      {o && (
-        <>
-          <Row
-            title="Search index"
-            description={
-              <span className="tabular-nums">
-                {n(o.files_indexed)} files read · {n(o.chunks)} passages · {n(o.summaries)} summaries · {n(o.tags)} tags ·{" "}
-                {formatBytes(indexBytes)}
-              </span>
-            }
-          >
-            <Button variant="outline" size="sm" onClick={() => setConfirm("index")}>
-              Clear…
-            </Button>
-          </Row>
-          <Row
-            title="Chat history"
-            description={
-              <span className="tabular-nums">
-                {n(o.chat_sessions)} chats · {n(o.chat_messages)} messages
-              </span>
-            }
-          >
-            <Button variant="outline" size="sm" onClick={() => setConfirm("chats")} disabled={!o.chat_sessions}>
-              Delete…
-            </Button>
-          </Row>
-          <Row
-            title="AI models"
-            description={<span className="tabular-nums">{formatBytes(o.models_size_bytes) || "None downloaded"}</span>}
-          >
-            <Button variant="outline" size="sm" onClick={() => setConfirm("models")} disabled={!o.models_size_bytes}>
-              Delete…
-            </Button>
-          </Row>
-          <Row
-            title="Logs"
-            description={<span className="tabular-nums">Technical records for fixing problems · {formatBytes(o.logs_size_bytes)}</span>}
-          />
-          <div className="flex flex-wrap items-center justify-between gap-3 py-4">
-            {inTauri() ? (
-              <Button variant="outline" size="sm" onClick={() => openDataFolder().catch((e) => onError(e.message))}>
-                <FolderOpen /> Open the data folder
-              </Button>
-            ) : (
-              <span />
-            )}
-            <Button variant="destructive" size="sm" onClick={() => setConfirm("everything")}>
-              Delete everything…
-            </Button>
-          </div>
-        </>
-      )}
+    <section className="section settings-privacy" id="privacy">
+      <InView className="section-head">
+        <h2 className="h2">{t("settings.privacy")}</h2>
+        <p className="muted small">{t("privacy.sub")}</p>
+      </InView>
 
-      {d && (
-        <ConfirmDialog
-          open
-          onOpenChange={(open) => !open && setConfirm(null)}
-          title={d.title}
-          confirmLabel={purge.isPending ? "Deleting…" : d.label}
-          busy={purge.isPending}
-          onConfirm={() => run(confirm)}
-        >
-          {d.body}
-        </ConfirmDialog>
-      )}
-    </Section>
+      <motion.div className="promises row3" initial="hidden" animate="show" variants={{ show: { transition: { staggerChildren: 0.08, delayChildren: 0.2 } } }}>
+        {[
+          [Cpu, "ob.p1", "ob.p1b"],
+          [CloudOff, "ob.p2", "ob.p2b"],
+          [ShieldCheck, "ob.p3", "privacy.untouched"],
+        ].map(([Icon, a, b]) => (
+          <motion.div key={a} className="promise" variants={{ hidden: { opacity: 0, y: 12 }, show: { opacity: 1, y: 0, transition: { duration: 0.5, ease } } }}>
+            <span className="promise-icon">
+              <Icon size={18} />
+            </span>
+            <div>
+              <div className="h3">{t(a)}</div>
+              <div className="muted small">{t(b)}</div>
+            </div>
+          </motion.div>
+        ))}
+      </motion.div>
+
+      <motion.div className="note privacy-share" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.5 }}>
+        <Share2 size={15} /> {t("privacy.share")}
+      </motion.div>
+
+      <section className="section">
+        <InView className="section-head">
+          <h3 className="h3">{t("privacy.stored")}</h3>
+        </InView>
+        {!o ? (
+          <Spinner />
+        ) : (
+          <>
+            <div className="stats six">
+              {counts.map(([k, v, extra], i) => (
+                <InView key={k} className="stat" delay={i * 0.05}>
+                  <div className="stat-value">
+                    <Count value={v} format={f.number} />
+                    {extra ? <span className="stat-extra"> {extra}</span> : null}
+                  </div>
+                  <div className="stat-label">{t(k)}</div>
+                </InView>
+              ))}
+            </div>
+            <InView className="disk">
+              <div className="disk-head">
+                <Database size={15} /> {t("privacy.sizes")}
+              </div>
+              <div className="disk-grid">
+                {sizes.map(([k, v]) => (
+                  <div key={k}>
+                    <div className="disk-v">{f.bytes(v)}</div>
+                    <div className="muted tiny">{t(k)}</div>
+                  </div>
+                ))}
+              </div>
+              <dl className="details compact">
+                <dt>{t("privacy.dataDir")}</dt>
+                <dd className="mono">{o.data_dir}</dd>
+                <dt>{t("privacy.lastPurge")}</dt>
+                <dd>{o.last_purge_at ? f.ago(o.last_purge_at) : t("privacy.never")}</dd>
+              </dl>
+            </InView>
+          </>
+        )}
+      </section>
+
+      <AnimatePresence>
+        {result && (
+          <motion.div className="note green-note" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
+            <ShieldCheck size={15} /> {t("privacy.done", { n: f.number(result.items_deleted), b: f.bytes(result.bytes_freed || 0) })}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <section className="section actions2">
+        <InView className="action-card danger">
+          <div className="min0">
+            <h3 className="h3">{t("privacy.purge")}</h3>
+            <p className="muted small">{t("privacy.purgeSub")}</p>
+          </div>
+          <button className="btn danger" onClick={() => setDialog(true)}>
+            <Trash2 size={15} /> {t("privacy.purge")}
+          </button>
+        </InView>
+        <InView className="action-card" delay={0.06}>
+          <div className="min0">
+            <h3 className="h3">{t("privacy.reindex")}</h3>
+            <p className="muted small">{t("privacy.reindexSub")}</p>
+          </div>
+          <button className="btn" onClick={reindex}>
+            <RotateCcw size={15} /> {t("privacy.reindex")}
+          </button>
+        </InView>
+      </section>
+
+      <PurgeDialog
+        open={dialog}
+        onClose={() => setDialog(false)}
+        onDone={(r) => {
+          setResult(r);
+          setDialog(false);
+          qc.invalidateQueries();
+        }}
+      />
+    </section>
   );
 }
 
-function HistorySection() {
-  const audit = usePrivacyAudit();
-  const items = audit.data?.items ?? [];
-  return (
-    <Section id="history" title="Deletion history" description="Every time Smart Space deleted its own data.">
-      {audit.isPending && (
-        <Row
-          title={
-            <span className="flex items-center gap-2 font-normal text-muted-foreground">
-              <Loader2 className="size-3.5 animate-spin" /> Loading…
+function PurgeDialog({ open, onClose, onDone }) {
+  const { t } = useI18n();
+  const toast = useToast();
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const ok = text.trim() === "DELETE";
+  const purge = async () => {
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const r = await api("/privacy/purge", { method: "POST", body: { scope: "index", confirm: true } });
+      setText("");
+      onDone(r);
+    } catch (e) {
+      toast.error(e, t("error"));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+        <>
+          <motion.div className="scrim" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} />
+          <motion.div className="modal" role="alertdialog" aria-modal="true" initial={{ opacity: 0, scale: 0.94, y: 12 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.96, y: 8 }} transition={{ type: "spring", stiffness: 340, damping: 28 }}>
+            <span className="modal-icon">
+              <Trash2 size={20} />
             </span>
-          }
-        />
+            <h2 className="h2">{t("privacy.dialogTitle")}</h2>
+            <p className="muted">{t("privacy.purgeSub")}</p>
+            <p className="small">{t("privacy.dialogBody")}</p>
+            <label className={`field wide ${ok ? "valid" : ""}`}>
+              <input autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder={t("privacy.typeHere")} onKeyDown={(e) => e.key === "Enter" && purge()} aria-label={t("privacy.typeHere")} />
+            </label>
+            <div className="row gap10 modal-actions">
+              <button className="btn ghost" onClick={onClose}>
+                {t("privacy.cancel")}
+              </button>
+              <button className="btn danger" onClick={purge} disabled={!ok || busy}>
+                {busy ? <Spinner size={14} /> : <Trash2 size={15} />} {t("privacy.confirm")}
+              </button>
+            </div>
+          </motion.div>
+        </>
       )}
-      {audit.isSuccess && items.length === 0 && <Row title="Nothing deleted yet." className="[&_div]:font-normal [&_div]:text-muted-foreground" />}
-      {items.map((it) => (
-        <Row
-          key={it.id}
-          title={SCOPE_LABEL[it.scope] ?? it.scope}
-          description={
-            <span className="tabular-nums">
-              {n(it.items_deleted)} items · {formatBytes(it.bytes_freed) || "0 KB"} freed
-              {it.target && it.scope !== "file" ? ` · ${folderName(it.target)}` : ""}
-            </span>
-          }
-        >
-          <time dateTime={it.performed_at} className="text-xs text-muted-foreground tabular-nums">
-            {new Date(it.performed_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
-          </time>
-        </Row>
-      ))}
-    </Section>
+    </AnimatePresence>,
+    document.body,
   );
 }

@@ -1,252 +1,155 @@
-import { useEffect, useMemo, useState } from "react";
-import { useLocation } from "react-router";
-import { ChevronRight, Loader2, X } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Sidebar } from "@/components/sidebar/Sidebar";
-import { FileRow } from "@/components/FileRow";
-import { ChatPanel } from "@/components/ChatPanel";
-import { useWorkspace } from "@/features/workspace/hooks";
-import { useFileActions, useFiles } from "@/features/files/hooks";
-import { useIndexEvents, useIndexStatus } from "@/features/index/hooks";
-import { errorMessage } from "@/lib/errors";
-import { onAppEvent } from "@/lib/tauri";
-import { PREF, getPref, setPref } from "@/lib/prefs";
-import { Tour } from "@/components/Tour";
-import { useQuickShortcut } from "@/features/desktop/hooks";
+// Home (MVP plan B3): every file in the folder with path, AI document type, live status, and the scan bar.
+import { useState } from "react";
+import { createPortal } from "react-dom";
+import { AnimatePresence, motion } from "motion/react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, Pause, Play } from "lucide-react";
+import { api } from "../api";
+import { useI18n } from "../i18n";
+import { useDrawer, useLive, useToast } from "../store";
+import { StatusBadge } from "../components/FileActions";
+import { Badge, Count, ease, FileTile, MiniOrb, Reveal, Segmented, Spinner } from "../components/ui";
 
-const parentOf = (relPath) => (relPath.includes("/") ? relPath.slice(0, relPath.lastIndexOf("/")) : null);
+const GROUPS = {
+  all: () => true,
+  ready: (s) => s === "indexed",
+  working: (s) => s === "pending" || s === "processing",
+  skipped: (s) => s === "skipped" || s === "error",
+};
 
-/** Home: sidebar (folder tree + scan status) | file list | chat. Search happens through the chat. */
 export default function Home() {
-  const ws = useWorkspace().data;
-  const status = useIndexStatus().data;
-  const current = useIndexEvents();
-  const [folder, setFolder] = useState(null); // relative folder shown in the middle, null = everything
-  const [selectedId, setSelectedId] = useState(null);
-  const [notice, setNotice] = useState(null);
-  const shortcut = useQuickShortcut().data ?? "Alt+Space";
+  const { t, f } = useI18n();
+  const drawer = useDrawer();
+  const ws = useQuery({ queryKey: ["workspace"], queryFn: () => api("/workspace") });
+  const [limit, setLimit] = useState(100);
+  const files = useQuery({ queryKey: ["files", "home", limit], queryFn: () => api(`/files?limit=${limit}&offset=0&sort=name`), placeholderData: keepPreviousData });
+  const [group, setGroup] = useState("all");
 
-  // First visit (or "Take the tour again" in Settings): the 3-step tour.
-  const location = useLocation();
-  const [touring, setTouring] = useState(() => !!location.state?.tour || getPref(PREF.tourSeen) !== "1");
-  function endTour() {
-    setPref(PREF.tourSeen, "1");
-    setTouring(false);
-  }
-
-  // File actions with errors shown in the notice bar (e.g. "This file no longer exists.").
-  const raw = useFileActions();
-  const actions = useMemo(() => {
-    const wrap = (fn) => async (id) => {
-      setNotice(null);
-      try {
-        await fn(id);
-      } catch (e) {
-        setNotice(e.message ? e.message : errorMessage(e));
-      }
-    };
-    return { open: wrap(raw.open), reveal: wrap(raw.reveal), remove: wrap(raw.remove), addBack: wrap(raw.addBack) };
-  }, [raw.open, raw.reveal, raw.remove, raw.addBack]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Chat sources and tree files: show the file's folder in the list and highlight the file.
-  function showFile(fileId, relPath) {
-    setFolder(relPath ? parentOf(relPath) : null);
-    setSelectedId(fileId);
-  }
-  // "Show in Smart Space" from the quick-search widget.
-  useEffect(() => onAppEvent("show-file", (p) => showFile(p.file_id, p.rel_path)), []); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    if (selectedId == null) return;
-    const t = setTimeout(() => {
-      document.getElementById(`file-${selectedId}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
-    }, 150); // after the list for the folder has rendered
-    return () => clearTimeout(t);
-  }, [selectedId, folder]);
-
-  const allFiles = useFiles(null).data?.pages.flatMap((p) => p.items) ?? [];
-  const examples = exampleQuestions(allFiles);
+  const items = files.data?.items || [];
+  const total = files.data?.total ?? 0;
+  const count = (g) => items.filter((it) => GROUPS[g](it.status)).length;
+  const shown = items.filter((it) => GROUPS[group](it.status));
+  const folder = ws.data?.root_path?.split(/[\\/]/).filter(Boolean).pop() || "–";
+  const options = [
+    ["all", `${t("home.f.all")} · ${total}`],
+    ["ready", `${t("home.f.ready")} · ${count("ready")}`],
+    ["working", `${t("home.f.working")} · ${count("working")}`],
+    ["skipped", `${t("home.f.skipped")} · ${count("skipped")}`],
+  ];
 
   return (
-    <div className="flex h-screen bg-background">
-      <Sidebar
-        rootPath={ws?.root_path}
-        status={status}
-        current={current}
-        folder={folder}
-        selectedId={selectedId}
-        onSelectFolder={(f) => {
-          setFolder(f);
-          setSelectedId(null);
-        }}
-        onSelectFile={showFile}
-        onOpenFile={actions.open}
-      />
-
-      <main className="flex min-w-0 flex-1 flex-col">
-        <div className="flex h-[4.25rem] shrink-0 items-center px-6">
-          <Breadcrumb rootPath={ws?.root_path} folder={folder} onSelect={setFolder} />
+    <div className="page-wrap home-page">
+      <header className="page-head row between wrap gap10">
+        <div>
+          <h1 className="display sm left">
+            <Reveal text={t("home.title")} />
+          </h1>
+          <motion.p className="muted" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.3 }}>
+            {t("home.sub", { n: f.number(total), folder })}
+          </motion.p>
         </div>
+        <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2, duration: 0.6, ease }}>
+          <Segmented id="home-group" value={group} onChange={setGroup} options={options} />
+        </motion.div>
+      </header>
 
-        {notice && (
-          <div role="alert" className="mx-6 mb-3 flex items-center justify-between gap-4 rounded-md border border-ink-pink/40 px-3 py-2 text-sm">
-            <span>{notice}</span>
-            <button onClick={() => setNotice(null)} className="rounded p-1 text-muted-foreground hover:text-foreground" aria-label="Dismiss">
-              <X className="size-3.5" />
-            </button>
-          </div>
-        )}
-
-        <section data-tour="files" className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
-          <FileList folder={folder} selectedId={selectedId} onSelect={setSelectedId} actions={actions} />
-        </section>
-      </main>
-
-      <ChatPanel
-        onOpenFile={(id) => showFile(id, allFiles.find((f) => f.id === id)?.rel_path)}
-        examples={examples}
-        reading={status && ["scanning", "indexing"].includes(status.state) ? status : null}
-      />
-
-      {touring && <Tour steps={tourSteps(shortcut)} onClose={endTour} />}
-    </div>
-  );
-}
-
-/** The first-time tour: files, chat, quick search. One idea per step, in the product's own words. */
-const tourSteps = (shortcut) => [
-  {
-    target: '[data-tour="files"]',
-    place: "inside",
-    title: "Your folder, read for you",
-    body: "Every file gets a one-line summary as it is read. Hover a file for the full summary; double-click to open it. The tree on the left shows one folder at a time.",
-  },
-  {
-    target: '[data-tour="chat"]',
-    place: "left",
-    title: "Ask your files",
-    body: "Ask in English or German. The facts an answer uses are marked like a highlighter, and the number next to each takes you to its file.",
-  },
-  {
-    target: null, // nothing on screen: quick search lives outside this window
-    place: "center",
-    title: "Find a file from anywhere",
-    body: `Press ${shortcut.replace("+", " + ")} in any app to search without opening this window. Enter opens the file.`,
-  },
-];
-
-function Breadcrumb({ rootPath, folder, onSelect }) {
-  const rootName = rootPath?.split(/[\\/]/).filter(Boolean).pop() ?? "Files";
-  const parts = folder ? folder.split("/") : [];
-  return (
-    <nav aria-label="Current folder" className="flex min-w-0 items-center gap-1.5 text-[15px]">
-      <button onClick={() => onSelect(null)} className={parts.length ? "text-muted-foreground hover:text-foreground" : "font-semibold tracking-[-0.01em]"}>
-        {rootName}
-      </button>
-      {parts.map((p, i) => (
-        <span key={i} className="flex min-w-0 items-center gap-1.5">
-          <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-          <button
-            onClick={() => onSelect(parts.slice(0, i + 1).join("/"))}
-            className={i === parts.length - 1 ? "truncate font-semibold tracking-[-0.01em]" : "truncate text-muted-foreground hover:text-foreground"}
-          >
-            {p}
+      {files.isLoading ? (
+        <div className="center pad">
+          <Spinner size={20} />
+        </div>
+      ) : (
+        <motion.div className="filelist" layout>
+          <AnimatePresence mode="popLayout" initial={true}>
+            {shown.map((it, i) => (
+              <motion.button
+                key={it.id}
+                layout
+                className={`filerow st-${it.status}`}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0, transition: { duration: 0.45, delay: Math.min(i, 14) * 0.03, ease } }}
+                exit={{ opacity: 0, transition: { duration: 0.15 } }}
+                onClick={() => drawer.open(it.id)}
+              >
+                <FileTile ext={it.ext} size={36} />
+                <span className="filerow-main min0">
+                  <span className="filerow-name ellipsis">{it.name}</span>
+                  <span className="filerow-path ellipsis">{it.rel_path}</span>
+                </span>
+                <span className="filerow-summary ellipsis">{it.summary_short || (it.status === "skipped" ? f.skip(it.skip_reason) : "")}</span>
+                <span className="filerow-type">{it.doc_type && <Badge>{f.docType(it.doc_type)}</Badge>}</span>
+                <span className="filerow-status">
+                  <StatusBadge status={it.status} reason={it.skip_reason} message={it.error_message} />
+                </span>
+              </motion.button>
+            ))}
+          </AnimatePresence>
+          {shown.length === 0 && <div className="empty">{t("home.none")}</div>}
+        </motion.div>
+      )}
+      {total > items.length && (
+        <div className="center" style={{ marginTop: 16 }}>
+          <button className="btn" onClick={() => setLimit((l) => l + 100)}>
+            {t("home.more")}
           </button>
-        </span>
-      ))}
-    </nav>
-  );
-}
-
-// The AI's document type can be wrong (a sign photo tagged "invoice"), so purchase questions also need the
-// name or tags to look like a bill.
-const LOOKS_LIKE_BILL = /invoice|rechnung|receipt|quittung|bill|kassenbon/i;
-
-/** A question someone would really ask about this file, by its AI document type. */
-function questionFor(f) {
-  const base = f.name.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ");
-  const type = f.doc_type === "invoice" && !LOOKS_LIKE_BILL.test(`${f.name} ${f.tags?.join(" ")}`) ? null : f.doc_type;
-  switch (type) {
-    case "invoice":
-      return `What did I buy in “${base}”, and how much did it cost?`;
-    case "contract":
-      return `What does “${base}” say about the rent and start date?`;
-    case "cv":
-      return `Where did the person in “${base}” study and work?`;
-    case "letter":
-      return `What is the letter “${base}” about?`;
-    default:
-      return f.tags?.length ? `What does “${base}” say about ${f.tags[0]}?` : null;
-  }
-}
-
-/**
- * Up to 3 specific questions from the user's own files: one per kind of question. Typed questions (invoice,
- * contract, CV, letter) come first; the generic "say about <tag>" question only fills the remaining slots.
- */
-function exampleQuestions(files) {
-  const indexed = files.filter((f) => f.status === "indexed");
-  const typed = [];
-  const generic = [];
-  const seen = new Set();
-  for (const f of indexed) {
-    const q = questionFor(f);
-    const kind = q?.split("“")[0]; // the question's wording, without the file name
-    if (!q || seen.has(kind)) continue;
-    seen.add(kind);
-    (q.includes(" say about ") && !q.includes("the rent") ? generic : typed).push(q);
-  }
-  const order = ["What did I buy", "What does “", "Where did", "What is the letter"]; // invoice, contract, CV, letter
-  const pos = (q) => order.findIndex((p) => q.startsWith(p));
-  typed.sort((a, b) => pos(a) - pos(b));
-  return [...typed, ...generic].slice(0, 3);
-}
-
-function FileList({ folder, selectedId, onSelect, actions }) {
-  const files = useFiles(folder);
-  const items = files.data?.pages.flatMap((p) => p.items) ?? [];
-  const total = files.data?.pages[0]?.total ?? 0;
-
-  return (
-    <div className="file-list">
-      <div className="file-row !cursor-auto text-xs text-muted-foreground hover:!bg-transparent">
-        <span />
-        <span>Name</span>
-        <span className="flex min-w-0 justify-between gap-3">
-          <span className="truncate">Description</span>
-          {files.isSuccess && (
-            <span className="shrink-0 whitespace-nowrap tabular-nums">
-              {total} {total === 1 ? "file" : "files"}
-            </span>
-          )}
-        </span>
-        <span />
-      </div>
-      {files.isPending && <Loading text="Loading files…" />}
-      {files.isError && <p className="py-4 text-sm text-destructive">{errorMessage(files.error)}</p>}
-      {files.isSuccess && items.length === 0 && (
-        <p className="py-12 text-center text-sm text-muted-foreground">No files here yet. They appear as soon as they are found.</p>
-      )}
-      <ul>
-        {items.map((f) => (
-          <FileRow key={f.id} file={f} selected={f.id === selectedId} onSelect={onSelect} actions={actions} />
-        ))}
-      </ul>
-      {files.hasNextPage && (
-        <div className="flex justify-center pt-4">
-          <Button variant="outline" onClick={() => files.fetchNextPage()} disabled={files.isFetchingNextPage}>
-            {files.isFetchingNextPage && <Loader2 className="animate-spin" />} Load more
-          </Button>
         </div>
       )}
+      <ScanBar />
     </div>
   );
 }
 
-function Loading({ text }) {
-  return (
-    <p className="flex items-center gap-2 py-8 text-muted-foreground">
-      <Loader2 className="size-4 animate-spin" /> {text}
-    </p>
+function ScanBar() {
+  const { t, f } = useI18n();
+  const qc = useQueryClient();
+  const toast = useToast();
+  const live = useLive();
+  const idx = useQuery({ queryKey: ["index-status"], queryFn: () => api("/index/status") });
+  const s = idx.data || {};
+  const active = s.state === "indexing" || s.state === "scanning";
+  const done = (s.indexed || 0) + (s.skipped || 0) + (s.errors || 0);
+  const pct = s.total ? Math.min(100, Math.round((done / s.total) * 100)) : 0;
+  const run = async (what) => {
+    try {
+      await api(`/index/${what}`, { method: "POST" });
+      qc.invalidateQueries({ queryKey: ["index-status"] });
+    } catch (e) {
+      toast.error(e, t("error"));
+    }
+  };
+  // Rendered on <body>: the page transition's filter would otherwise pin this "fixed" bar to the page, not the window.
+  return createPortal(
+    <motion.div className={`scanbar ${active ? "active" : ""}`} initial={{ y: 40, opacity: 0 }} animate={{ y: 0, opacity: 1 }} transition={{ delay: 0.3, duration: 0.6, ease }}>
+      <span className="scan-icon">{active ? <MiniOrb size={22} busy /> : s.state === "paused" ? <Pause size={15} /> : <Check size={15} />}</span>
+      <div className="min0 grow">
+        <div className="row between gap10">
+          <span className="strong small">{t(`scan.${s.state || "idle"}`)}</span>
+          <span className="muted tiny">
+            <Count value={pct} />%
+          </span>
+        </div>
+        <div className="bar thin">
+          <motion.span className={active ? "moving" : ""} initial={false} animate={{ width: `${pct}%` }} transition={{ duration: 0.6, ease }} />
+        </div>
+        <div className="muted tiny ellipsis" style={{ marginTop: 5 }}>
+          {live.current && active ? (
+            <>
+              {t("scan.now")}: <span className="mono">{live.current.rel_path}</span>
+            </>
+          ) : (
+            t("scan.counts", { i: f.number(s.indexed ?? 0), t: f.number(s.total ?? 0), s: f.number(s.summaries_done ?? 0) })
+          )}
+        </div>
+      </div>
+      {s.state === "paused" ? (
+        <button className="btn sm" onClick={() => run("resume")}>
+          <Play size={14} /> {t("scan.resume")}
+        </button>
+      ) : active ? (
+        <button className="btn sm" onClick={() => run("pause")}>
+          <Pause size={14} /> {t("scan.pause")}
+        </button>
+      ) : null}
+    </motion.div>,
+    document.body,
   );
 }

@@ -113,7 +113,6 @@ function Offline() {
         </motion.div>
         <h1 className="display sm">{t("offline.title")}</h1>
         <p className="lead">{t("offline.body")}</p>
-        <pre className="code">.\demo-v1\start-app.ps1</pre>
         <div className="row gap6 muted small">
           <Spinner size={12} /> {t("offline.retry")}
         </div>

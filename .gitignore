@@ -10,14 +10,8 @@ backend/bin/
 backend/build/
 backend/dist/
 
-# Generated demo data
-demo_workspace/
-
-# Node / Tauri (frontend)
+# Node
 node_modules/
-apps/desktop/dist/
-apps/desktop/src-tauri/target/
-apps/desktop/src-tauri/binaries/
 
 # OS / editor
 .DS_Store
