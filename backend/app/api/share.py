@@ -80,8 +80,10 @@ def clear_transfers(ctx=Depends(get_ctx)):
     ctx.share.clear_transfers()
 
 
-@router.get("/events", summary="SSE: peer_joined, offer, transfer_started, transfer_progress, transfer_paused, "
-                               "transfer_done, transfer_failed, code_locked, session_expired, session_closed")
+@router.get("/events", summary="SSE: peer_joined, offer, peer_connection, peer_offline, transfer_started, "
+                               "transfer_progress, transfer_paused, "
+                               "transfer_done, transfer_failed, code_locked, anywhere_down, session_expired, "
+                               "session_closed")
 async def events(request: Request, ctx=Depends(get_ctx)):
     async def gen():
         async for item in ctx.bus.subscribe("share"):

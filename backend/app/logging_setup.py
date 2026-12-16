@@ -66,6 +66,10 @@ def setup_logging(logs_dir: Path, level: str = "INFO", console: bool = True) -> 
     root.setLevel(level)
     for noisy in ("httpx", "httpcore", "watchdog", "lancedb", "multipart", "PIL", "RapidOCR"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    # Share Anywhere: aioice/aiortc log ICE candidate pairs (IP:port of both devices) and SDP details at INFO/DEBUG
+    for webrtc in ("aioice", "aiortc"):
+        logging.getLogger(webrtc).setLevel(logging.ERROR)
+    logging.getLogger("websockets").setLevel(logging.WARNING)
     logging.getLogger("uvicorn.access").disabled = True  # access logs contain query strings
     return log_file
 

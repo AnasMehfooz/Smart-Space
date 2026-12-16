@@ -1,4 +1,5 @@
-"""Share and Receive (BE-70 Same Wi-Fi): sessions, peers, offers, uploads, history, and the share server's life.
+"""Share and Receive (BE-70 Same Wi-Fi, BE-71 Anywhere): sessions, peers, offers, uploads, history, and the share
+server's life. Anywhere is a second transport for the same sessions (app/services/share_anywhere.py).
 
 Sessions live in memory only: codes, keys and cookies are never written to disk, and a backend restart ends every
 session. Only the history of transfers goes into the database (`share_transfers`). The LAN share server
@@ -37,14 +38,17 @@ log = get_logger("share")
 
 TOPIC = "share"
 LAN_TTL_S = 10 * 60            # a Same Wi-Fi link works for 10 minutes until a device has connected
+ANYWHERE_TTL_S = 60 * 60       # an Anywhere link works for 1 hour until a device has connected
 IDLE_TTL_S = 30 * 60           # an open session with no activity for 30 minutes closes itself
 TOMBSTONE_S = 60 * 60          # an expired session answers 410 (not 404) for this long
 MAX_CODE_ATTEMPTS = 5          # wrong codes (or keys) per session, then the session is locked
+MAX_AUTH_FAILS = 3             # Anywhere: failed authentications per session, then the session is locked
 WRONG_CODE_DELAY_S = 1.0       # per-IP delay after each wrong code
 MAX_FILES_PER_SESSION = 500
 MAX_PEERS_PER_SESSION = 20     # devices that may sit in "waiting for the PC" at the same time
 SLUG_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # no 0/o, 1/l/i: the link is typed on another PC
 LAN_SLUG_LEN = 4
+ANYWHERE_SLUG_LEN = 8          # the link goes through our server, so the slug is longer than on the Wi-Fi
 RECEIVED_DIR = "Received"
 SWEEP_INTERVAL_S = 2.0
 DOWNLOAD_CHUNK = 256 * 1024
@@ -287,6 +291,11 @@ class ShareService:
         self._last_lan_end = 0.0  # time.monotonic() when a Same Wi-Fi share last ended (the stop grace counts from it)
         self._server_lock = None
         self._ip_next: dict[str, float] = {}
+        from app.services.keep_awake import KeepAwake
+        from app.services.share_anywhere import AnywhereService
+
+        self.anywhere = AnywhereService(self)
+        self.keep_awake = KeepAwake()
         self._cleanup_old_parts()
 
     # ---- helpers ----------------------------------------------------------------------------------------
@@ -357,8 +366,8 @@ class ShareService:
     # ---- sessions ---------------------------------------------------------------------------------------
     def create(self, mode: str, direction: str, file_ids: list[int] | None, host: str | None) -> ShareSession:
         """Make a session in memory (the caller starts the share server). Validates everything first."""
-        if mode != "lan":
-            raise AppError("ANYWHERE_UNAVAILABLE", "Anywhere sharing isn't available yet", details={"mode": mode})
+        if mode not in ("lan", "anywhere"):
+            raise AppError("VALIDATION_ERROR", "mode must be 'lan' or 'anywhere'")
         if direction not in ("send", "receive"):
             raise AppError("VALIDATION_ERROR", "direction must be 'send' or 'receive'")
         self.ctx.workspace.require_root()
@@ -368,10 +377,13 @@ class ShareService:
             raise AppError("VALIDATION_ERROR", "A receive session has no files")
         now = time.time()
         with self._lock:
+            lan = mode == "lan"
             sess = ShareSession(
-                id=uuid.uuid4().hex, mode=mode, direction=direction, slug=self._new_slug(LAN_SLUG_LEN),
-                key=secrets.token_urlsafe(18), code=f"{secrets.randbelow(10**6):06d}", host=host,
-                created_at=now, expires_at=now + LAN_TTL_S)
+                id=uuid.uuid4().hex, mode=mode, direction=direction,
+                slug=self._new_slug(LAN_SLUG_LEN if lan else ANYWHERE_SLUG_LEN),
+                key=secrets.token_urlsafe(18),  # 144 bits; Anywhere: the only secret, in the link fragment
+                code=f"{secrets.randbelow(10**6):06d}" if lan else None, host=host if lan else None,
+                created_at=now, expires_at=now + (LAN_TTL_S if lan else ANYWHERE_TTL_S))
             for sf in self._snapshot(sess, list(file_ids or [])):
                 sf.index = sess.next_index
                 sess.next_index += 1
@@ -381,6 +393,14 @@ class ShareService:
         log.info("share_session_created", session_id=sess.id, slug=sess.slug, mode=mode, direction=direction,
                  files=len(sess.files))
         return sess
+
+    def new_slug_for(self, sess: ShareSession) -> None:
+        """Anywhere: the connection server already has a room with this slug; take another one."""
+        with self._lock:
+            if self._by_slug.get(sess.slug) is sess:
+                del self._by_slug[sess.slug]
+            sess.slug = self._new_slug(ANYWHERE_SLUG_LEN)
+            self._by_slug[sess.slug] = sess
 
     def get(self, session_id: str) -> ShareSession:
         """For the main API: an open session, else SHARE_SESSION_NOT_FOUND (404) or SHARE_EXPIRED (410)."""
@@ -409,6 +429,7 @@ class ShareService:
                 sess.next_index += 1
                 sess.files[sf.index] = sf
             sess.last_activity = time.time()
+        self.anywhere.notify(sess)
         return sess
 
     def remove_file(self, session_id: str, file_id: int) -> ShareSession:
@@ -421,6 +442,11 @@ class ShareService:
                 raise AppError("FILE_NOT_FOUND", f"File {file_id} is not in this share", details={"file_id": file_id})
             for i in hit:
                 del sess.files[i]
+            running = [t for t in sess.transfers.values() if sess.mode == "anywhere" and t.status == "in_progress"
+                       and t.direction == "send" and t.key.rsplit(":", 1)[-1] in {str(i) for i in hit}]
+        for t in running:  # Anywhere: its downloads end now (a paused one too: the device may never come back for it)
+            self.finish_transfer(sess, t, "cancelled", error="cancelled")
+        self.anywhere.notify(sess)
         return sess
 
     def close(self, session_id: str) -> None:
@@ -430,6 +456,9 @@ class ShareService:
         if sess is None or sess.status == "closed":
             raise AppError("SHARE_SESSION_NOT_FOUND", "This share doesn't exist (anymore)")
         self._end(sess, "closed")
+
+    def end_session(self, sess: ShareSession, status: str, reason: str | None = None) -> None:
+        self._end(sess, status, reason)
 
     def _end(self, sess: ShareSession, status: str, reason: str | None = None) -> None:
         """Close or expire: cancel running transfers, delete unfinished .part files, tell the app."""
@@ -452,6 +481,8 @@ class ShareService:
             transfers = [t for t in sess.transfers.values() if t.status == "in_progress"]
         for t in transfers:
             self.finish_transfer(sess, t, "cancelled", error="cancelled")
+        if sess.mode == "anywhere":
+            self.anywhere.stop(sess)  # close the peer connections, remove the room, close the socket
         self.emit(sess, "session_closed" if status == "closed" else "session_expired",
                   **({"reason": reason} if reason else {}))
         log.info("share_session_ended", session_id=sess.id, slug=sess.slug, status=status, reason=reason)
@@ -503,10 +534,11 @@ class ShareService:
     def network(self) -> dict[str, Any]:
         addresses, preferred = lan_addresses()
         return {"addresses": addresses, "preferred": preferred, "port": self.port, "connected": bool(preferred),
-                "pc_name": self.pc_name, "anywhere": {"available": False, "reason": "not_built"}}
+                "pc_name": self.pc_name, "anywhere": self.anywhere.status()}
 
     async def open_session(self, mode: str, direction: str, file_ids: list[int] | None) -> ShareSession:
-        """POST /share/sessions: validate, make the session, start the share server if it isn't running."""
+        """POST /share/sessions: validate, make the session, then start the share server if it isn't running (Same
+        Wi-Fi) or host the session's room on the connection server (Anywhere; the PC only connects out)."""
         if mode == "lan":
             _, preferred = lan_addresses()
             if not preferred:
@@ -515,8 +547,11 @@ class ShareService:
             preferred = None
         sess = self.create(mode, direction, file_ids, preferred)
         try:
-            await self.ensure_server()
-        except Exception:
+            if mode == "lan":
+                await self.ensure_server()
+            else:
+                await self.anywhere.open(sess)
+        except BaseException:
             self._end(sess, "closed")
             raise
         return sess
@@ -647,7 +682,9 @@ class ShareService:
             self._stop_task.cancel()
         for s in self.open_sessions():
             self._end(s, "closed")
+        await self.anywhere.aclose()
         await self._stop_server()
+        self.keep_awake.close()
 
     # ---- devices (called by the share server) ----------------------------------------------------------
     def by_slug(self, slug: str) -> ShareSession:
@@ -676,11 +713,18 @@ class ShareService:
         return found
 
     def add_peer(self, sess: ShareSession, label: str, ip: str | None) -> Peer:
-        """A device unlocked the link (right code or key): it now waits for Allow on this PC."""
+        """A device unlocked the link (right code or key): it now waits for Allow on this PC. Same Wi-Fi devices
+        get a cookie; Anywhere devices (authenticated inside the encrypted channel) get a resume_token instead,
+        and their connection ("direct" or "relay") is known a moment later."""
         with self._lock:
+            if not sess.is_open or sess.status == "locked":
+                raise AppError("NOT_FOUND", "Not found")
             if sess.allowed_peer() is not None or len(sess.peers) >= MAX_PEERS_PER_SESSION:
                 raise AppError("SHARE_ALREADY_USED", "This link is already used by another device")
-            peer = Peer(uuid.uuid4().hex, label, ip, cookie=secrets.token_urlsafe(32))
+            if sess.mode == "lan":
+                peer = Peer(uuid.uuid4().hex, label, ip, cookie=secrets.token_urlsafe(32))
+            else:
+                peer = Peer(uuid.uuid4().hex, label, None, resume_token=secrets.token_urlsafe(32), connection=None)
             sess.peers[peer.id] = peer
             if sess.status == "waiting":
                 sess.status = "connected"
@@ -688,6 +732,40 @@ class ShareService:
                                               "connection": peer.connection})
         log.info("share_peer_joined", session_id=sess.id, slug=sess.slug)
         return peer
+
+    def peer_by_resume_token(self, sess: ShareSession, token: str | None) -> Peer | None:
+        """Anywhere: the device that got this resume_token in this session (it reconnects: no second Allow)."""
+        if not token:
+            return None
+        found = None
+        with self._lock:
+            peers = list(sess.peers.values())
+        for p in peers:  # compare every one, in constant time
+            if p.resume_token and hmac.compare_digest(p.resume_token.encode(), token.encode()):
+                found = p
+        return found
+
+    def auth_failed(self, sess: ShareSession) -> int:
+        """Anywhere: a device failed the authentication (wrong key, or someone in the middle). The 3rd failure
+        locks the session: code_locked, and its room is closed. Returns the attempts left."""
+        with self._lock:
+            sess.failed_code_attempts += 1
+            left = MAX_AUTH_FAILS - sess.failed_code_attempts
+            lock_now = left <= 0 and sess.status in ("waiting", "connected")
+            if lock_now:
+                sess.status = "locked"
+        if lock_now:
+            self.anywhere.stop(sess)  # nobody can try again: the link is closed
+            self.emit(sess, "code_locked")
+            log.warning("share_code_locked", session_id=sess.id, slug=sess.slug)
+        return max(0, left)
+
+    def set_connection(self, sess: ShareSession, peer: Peer, connection: str) -> None:
+        """Anywhere: the device reported whether it is connected directly or through the relay."""
+        if connection not in ("direct", "relay") or peer.connection == connection:
+            return
+        peer.connection = connection
+        self.emit(sess, "peer_connection", peer_id=peer.id, connection=connection)
 
     def wrong_code(self, sess: ShareSession, ip: str | None) -> int:
         """Count a wrong code or key; the 5th locks the session. Returns the attempts left."""
@@ -739,6 +817,22 @@ class ShareService:
             raise AppError("FILE_CHANGED", "This file changed on the PC. Ask them to share it again.")
         return self.resolve_file(sf.rel_path), st
 
+    def read_piece(self, sess: ShareSession, sf: SharedFile, offset: int, length: int) -> bytes:
+        """Anywhere: one piece of a shared file, read right after checking it is unchanged (size + mtime). Runs in a
+        worker thread; the file is open only while it is read, so the user can still move or delete it."""
+        f = self.open_shared(sess, sf, self.resolve_file(sf.rel_path))
+        try:
+            f.seek(offset)
+            data = f.read(length)
+        except OSError as e:
+            log.warning("share_read_failed", session_id=sess.id, error=e.__class__.__name__)
+            raise AppError("FILE_NOT_FOUND", "This file can't be read on the PC right now") from None
+        finally:
+            f.close()
+        if len(data) != length:
+            raise AppError("FILE_CHANGED", "This file changed on the PC. Ask them to share it again.")
+        return data
+
     def open_shared(self, sess: ShareSession, sf: SharedFile, path: Path):
         """Open the file before the response starts, so a locked or vanished file gets a clean error (and nothing
         with its name or path reaches the log)."""
@@ -765,6 +859,22 @@ class ShareService:
             if time.monotonic() - sess.sent_at.get(key, 0.0) > NO_ROW_SLICES_TTL_S:
                 sess.sent_ranges.pop(key, None)  # old seeks or probes don't count into a new download
             self.start_transfer(sess, key, peer, sf.name, sf.size, file_id=sf.file_id)
+
+    def start_send(self, sess: ShareSession, peer: Peer, sf: SharedFile) -> Transfer | None:
+        """Anywhere: the running history row for this device and file, or a new one. Checked and made under the lock,
+        so Deny, removing the file or ending the session can't slip in between (and miss the row). None if the
+        device may not download it anymore."""
+        key = f"send:{peer.id}:{sf.index}"
+        with self._lock:
+            if not sess.is_open or peer.status != "allowed" or sess.files.get(sf.index) is not sf:
+                return None
+            t = self._running_row(sess, key)
+            return t if t is not None else self.start_transfer(sess, key, peer, sf.name, sf.size, file_id=sf.file_id)
+
+    def cancel_send(self, sess: ShareSession, key: str) -> None:
+        t = self._running_row(sess, key)
+        if t is not None:
+            self.finish_transfer(sess, t, "cancelled", error="cancelled")
 
     def _running_row(self, sess: ShareSession, key: str) -> Transfer | None:
         with self._lock:
@@ -1097,6 +1207,7 @@ class ShareService:
             if offer is not None:
                 self._accept_offer(sess, offer)
             sess.last_activity = time.time()
+        self.anywhere.notify(sess)
         log.info("share_peer_allowed", session_id=sess.id)
 
     def deny(self, session_id: str, peer_id: str, offer_id: str | None = None) -> None:
@@ -1119,6 +1230,7 @@ class ShareService:
         for t in downloads:  # its downloads stop now (iter_file also checks the peer between chunks)
             self.finish_transfer(sess, t, "cancelled", error="denied")
         self._cancel_uploads(sess, uploads, "denied")
+        self.anywhere.notify(sess)
         log.info("share_peer_denied", session_id=sess.id)
 
     def _accept_offer(self, sess: ShareSession, offer: Offer) -> None:
@@ -1142,6 +1254,7 @@ class ShareService:
         t = Transfer(tid, sess.id, peer.id, sess.direction, size, key=key)
         with self._lock:
             sess.transfers[key] = t
+        self._update_awake()
         self.emit(sess, "transfer_started", transfer_id=tid, file_name=file_name, size_bytes=size,
                   direction=sess.direction, peer_label=peer.label, mode=sess.mode)
         return t
@@ -1171,6 +1284,7 @@ class ShareService:
             "UPDATE share_transfers SET status = ?, bytes_done = ?, error = ?, saved_rel_path = COALESCE(?, "
             "saved_rel_path), finished_at = ? WHERE id = ?",
             (status, t.bytes_done, error, saved_rel_path, utcnow(), t.id))
+        self._update_awake()
         if status == "done":
             self.emit(sess, "transfer_done", transfer_id=t.id,
                       **({"saved_rel_path": saved_rel_path} if saved_rel_path else {}))
@@ -1178,6 +1292,22 @@ class ShareService:
             self.emit(sess, "transfer_failed", transfer_id=t.id, error=error or status)
         log.info("share_transfer_ended", session_id=sess.id, transfer_id=t.id, status=status,
                  bytes_done=t.bytes_done, size_bytes=t.size)
+
+    def _update_awake(self) -> None:
+        """Keep the PC awake while any transfer runs (section 11)."""
+        with self._lock:  # set while holding it: two threads can't apply their answers in the wrong order
+            running = any(t.status == "in_progress" for s in self._sessions.values() for t in s.transfers.values())
+            self.keep_awake.set(running)
+
+    def pause_peer(self, sess: ShareSession, peer_id: str) -> None:
+        """The device went offline: its running transfers are paused until it reconnects."""
+        with self._lock:
+            ts = [t for t in sess.transfers.values() if t.peer_id == peer_id and t.status == "in_progress"
+                  and not t.paused]
+            for t in ts:
+                t.paused = True
+        for t in ts:
+            self.emit(sess, "transfer_paused", transfer_id=t.id, bytes_done=t.bytes_done)
 
     def check_paused(self, stall_s: float = 15.0) -> None:
         """transfer_paused when a running transfer got no bytes for 15 s (the device lost the connection)."""
@@ -1208,14 +1338,18 @@ class ShareService:
 
     # ---- output -----------------------------------------------------------------------------------------
     def session_out(self, sess: ShareSession, port: int | None) -> dict[str, Any]:
-        url = f"http://{sess.host}:{port}/s/{sess.slug}" if sess.host and port else None
+        if sess.mode == "anywhere":  # the link the user sends; the key is only in its fragment
+            url = qr_url = self.anywhere.link_url(sess)
+        else:
+            url = f"http://{sess.host}:{port}/s/{sess.slug}" if sess.host and port else None
+            qr_url = f"{url}#k={sess.key}" if url else None
         with self._lock:
             files = [{"file_id": f.file_id, "name": f.name, "size_bytes": f.size} for f in sess.files.values()]
             peers = [{"id": p.id, "label": p.label, "status": p.status, "connection": p.connection}
                      for p in sess.peers.values()]
         return {
             "id": sess.id, "mode": sess.mode, "direction": sess.direction, "status": sess.status,
-            "url": url, "qr_url": f"{url}#k={sess.key}" if url else None, "code": sess.code,
+            "url": url, "qr_url": qr_url, "code": sess.code,
             "expires_at": _iso(sess.expires_at), "files": files, "peers": peers,
             "save_folder": RECEIVED_DIR if sess.direction == "receive" else None,
         }

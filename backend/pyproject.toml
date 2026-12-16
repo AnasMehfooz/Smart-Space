@@ -26,6 +26,8 @@ dependencies = [
     "py-cpuinfo>=9.0",
     "nvidia-ml-py>=12.535",
     "structlog>=24.1",
+    "aiortc>=1.9",
+    "websockets>=13",
 ]
 
 [dependency-groups]

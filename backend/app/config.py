@@ -75,6 +75,10 @@ class Config:
     # After the last share ends the server answers "stopped" for this long, so open share pages (they poll every
     # 3 s) show "Sharing was stopped" instead of "Connection lost". Only ended links are answered meanwhile.
     share_stop_grace_s: float = 6.0
+    # Share and Receive, Anywhere: the connection server that introduces the two devices (the PC only connects out)
+    # and where the share page is hosted. The domain is a placeholder until it is decided at deploy time.
+    signal_url: str = "wss://share.smartspace.app"
+    share_page_url: str = "https://share.smartspace.app"
     extra: dict = field(default_factory=dict)
 
     @property
@@ -144,6 +148,8 @@ def load_config(**overrides) -> Config:
         "token_generated": generated,
         "share_port": int(env.get("SS_SHARE_PORT") or 8731),
         "share_host": env.get("SS_SHARE_HOST") or "0.0.0.0",
+        "signal_url": (env.get("SS_SIGNAL_URL") or "wss://share.smartspace.app").rstrip("/"),
+        "share_page_url": (env.get("SS_SHARE_PAGE_URL") or "https://share.smartspace.app").rstrip("/"),
     }
     values.update(overrides)
     return Config(**values)
