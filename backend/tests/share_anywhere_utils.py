@@ -153,6 +153,66 @@ class Browser:
         fp_pc, fp_browser = self.fingerprints()
         return _hmac.compare_digest(auth_mac(key, "pc", fp_pc, fp_browser).encode(), reply.get("mac", "").encode())
 
+    async def recv_json(self, t: str, timeout: float = 10.0) -> dict:
+        """The next control message of type t (others in between are skipped)."""
+        deadline = time.time() + timeout
+        while True:
+            m = await self.recv(max(0.1, deadline - time.time()))
+            if isinstance(m, dict) and m.get("t") == t:
+                return m
+
+    async def download(self, f: int, pieces: int, have: dict[int, bytes] | None = None, stop_after: int | None = None,
+                       corrupt: dict[int, int] | None = None, timeout: float = 120.0, _store: dict | None = None) -> dict:
+        """What the share page does for one file: want what's missing, check each piece's SHA-256, store it and send
+        have (or bad), until file_done. stop_after: return once that many pieces are stored in total (the test then
+        cuts the connection). corrupt: {piece: times} to report bad. Returns {"pieces", "sent" (piece numbers the PC
+        sent, in order), "end" (file_done, an error, or None)}."""
+        import hashlib
+
+        have = _store if _store is not None else dict(have or {})
+        corrupt = dict(corrupt or {})
+        ranges, run = [], None
+        for p in sorted(have):
+            if run and p == run[1] + 1:
+                run[1] = p
+            else:
+                run = [p, p]
+                ranges.append(run)
+        self.send({"t": "want", "f": f, "have": ranges})
+        sent: list[int] = []
+        deadline = time.time() + timeout
+        header, buf = None, bytearray()
+        while True:
+            if stop_after is not None and len(have) >= stop_after:
+                return {"pieces": have, "sent": sent, "end": None}
+            m = await self.recv(max(0.1, deadline - time.time()))
+            if isinstance(m, (bytes, bytearray)):
+                assert header is not None, "bytes without a piece header"
+                assert len(m) <= 16 * 1024
+                buf += m
+                if len(buf) < header["len"]:
+                    continue
+                assert len(buf) == header["len"]
+                p = header["p"]
+                ok = hashlib.sha256(buf).hexdigest() == header["sha256"]
+                if corrupt.get(p, 0) > 0:
+                    corrupt[p] -= 1
+                    ok = False
+                if ok:
+                    have[p] = bytes(buf)
+                self.send({"t": "have" if ok else "bad", "f": f, "p": p})
+                header, buf = None, bytearray()
+                continue
+            if m.get("t") == "piece" and m.get("f") == f:
+                assert header is None, "a piece header in the middle of a piece"
+                header = m
+                sent.append(m["p"])
+            elif m.get("t") == "file_done" and m.get("f") == f:
+                assert len(have) == pieces
+                return {"pieces": have, "sent": sent, "end": m}
+            elif m.get("t") == "error":
+                return {"pieces": have, "sent": sent, "end": m}
+
     async def closed(self, timeout: float = 10.0) -> None:
         deadline = time.time() + timeout
         while self.channel is not None and self.channel.readyState != "closed":
@@ -164,7 +224,10 @@ class Browser:
         if self.reader:
             self.reader.cancel()
         if self.pc:
-            await self.pc.close()
+            try:  # see PC_CLOSE_TIMEOUT_S: aiortc can hang closing a connection with data still in flight
+                await asyncio.wait_for(self.pc.close(), 5)
+            except asyncio.TimeoutError:
+                pass
         if self.ws:
             await self.ws.close()
 

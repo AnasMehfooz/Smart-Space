@@ -33,6 +33,7 @@ log = get_logger("share")
 
 HEALTH_TIMEOUT_S = 3.0        # GET /health must answer within this
 HEALTH_CACHE_S = 60.0         # ... and its answer is kept this long
+PC_CLOSE_TIMEOUT_S = 5.0      # closing one peer connection
 CONNECT_TIMEOUT_S = 10.0      # opening the WebSocket and getting "hosted"
 PING_S = 20.0                 # keep the room's socket alive (the server closes sockets idle for 60 s)
 BACKOFF_S = (1, 2, 4, 8, 16, 30)
@@ -365,10 +366,15 @@ class RoomHost:
         if link.setup_timer is not None:
             link.setup_timer.cancel()
         try:
-            await link.pc.close()
+            # aiortc/aioice can wait forever here when a connection closes while data is still flowing (the ICE
+            # monitor waits for an event that never comes): give it a few seconds, the link is closed either way
+            await asyncio.wait_for(link.pc.close(), PC_CLOSE_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            log.info("share_anywhere_close_timeout", session_id=self.sess.id)
         except Exception:
             pass
-        self.svc.link_closed(self, link)
+        finally:
+            self.svc.link_closed(self, link)
 
     # ---- the end --------------------------------------------------------------------------------------------
     async def close(self) -> None:
@@ -411,9 +417,13 @@ class AnywhereService:
         self.down_after_s = DOWN_AFTER_S
         self.ping_s = PING_S
         self.link_setup_s = LINK_SETUP_S
-        from app.services.share_channel import AUTH_TIMEOUT_S
+        from app.services.share_channel import AUTH_TIMEOUT_S, SILENCE_S
 
         self.auth_timeout_s = AUTH_TIMEOUT_S
+        self.silence_s = SILENCE_S                # no message from a ready device for this long: a drop
+        from app.services.share_channel_send import MAX_UNACKED
+
+        self.send_window = MAX_UNACKED            # pieces in flight per device
         self._health: tuple[float, dict[str, Any]] | None = None
         self._health_lock = threading.Lock()      # one check at a time; other callers wait for its answer
         self._sweeper: asyncio.Task | None = None
@@ -503,6 +513,29 @@ class AnywhereService:
         if self._sweeper is None or self._sweeper.done():
             self._sweeper = asyncio.create_task(self._sweep_loop(), name="share-anywhere-sweeper")
         log.info("share_anywhere_hosted", session_id=sess.id, slug=sess.slug)
+
+    def notify(self, sess: "ShareSession") -> None:
+        """Allow, Deny, or the share's files changed: tell the device's page. Safe to call from any thread."""
+        host, loop = self.hosts.get(sess.id), self.loop
+        if host is None or loop is None or loop.is_closed():
+            return
+
+        def tell():
+            for link in list(host.links.values()):
+                if link.protocol is not None:
+                    link.protocol.peer_changed()
+
+        try:
+            on_loop = asyncio.get_running_loop() is loop
+        except RuntimeError:
+            on_loop = False
+        if on_loop:
+            tell()
+        else:
+            try:
+                loop.call_soon_threadsafe(tell)
+            except RuntimeError:
+                pass
 
     def stop(self, sess: "ShareSession") -> None:
         """The session ended (Done, expiry, shutdown): close its room. Safe to call from any thread."""

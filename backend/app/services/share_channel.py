@@ -21,6 +21,11 @@ One device per link: the first device that authenticates is the link's device. T
 device, resending it until the server answers "locked". The resume_token lets the same device reconnect without a
 second Allow; once the link has its device, failed attempts by others no longer count (they can't lock its session).
 
+After authentication (section 14): the PC tells the page when the PC user decides,
+{"t":"status","peer_status":"allowed"|"denied"}, then (send sessions, once allowed) lists the files and sends the
+pieces the page asks for (share_channel_send.py). The page sends {"t":"ping"} every 10 s and gets {"t":"pong"};
+no message for 30 s counts as a drop: the connection closes, transfers pause until the device reconnects.
+
 Never log keys, MACs, tokens, labels, file names or file contents.
 """
 
@@ -48,6 +53,7 @@ AUTH_TIMEOUT_S = 15.0         # the browser must authenticate this soon after th
 MAX_TEXT = 16 * 1024          # every message on the channel is at most 16 KB (safe on Safari too)
 MAX_LABEL = 40
 CLOSE_AFTER_FAIL_S = 0.5      # let auth_fail reach the browser before the connection closes
+SILENCE_S = 30.0              # no message from a ready device for this long: treat it as a drop
 
 
 def auth_mac(key: str, who: str, fp_pc: str, fp_browser: str) -> str:
@@ -76,6 +82,10 @@ class ChannelProtocol:
         self.state = "auth"           # auth | ready | closed
         self.peer: "Peer | None" = None
         self.online = False           # ready, and peer_offline not sent yet
+        self.sender = None            # Sender, in a send session once authenticated
+        self.told_status: str | None = None
+        self.last_rx = 0.0
+        self._watch: asyncio.TimerHandle | None = None
         self.loop = asyncio.get_running_loop()
         self._timer = self.loop.call_later(svc.auth_timeout_s, self._auth_timeout)
         link.channel.on("message", self._on_message)
@@ -91,6 +101,7 @@ class ChannelProtocol:
             return
         self.state = "closed"
         self._timer.cancel()
+        self._stop()
         self._offline()
 
         def do_close():
@@ -105,7 +116,15 @@ class ChannelProtocol:
         """The channel or the peer connection closed (the device dropped, or the session ended)."""
         self.state = "closed"
         self._timer.cancel()
+        self._stop()
         self._offline()
+
+    def _stop(self) -> None:
+        if self.sender is not None:
+            self.sender.stop()
+        if self._watch is not None:
+            self._watch.cancel()
+            self._watch = None
 
     def replaced(self) -> None:
         """The same device came back on a new connection: closing this old one is no peer_offline."""
@@ -114,6 +133,7 @@ class ChannelProtocol:
     def _offline(self) -> None:
         if self.online and self.peer is not None and self.sess.is_open:
             self.share.emit(self.sess, "peer_offline", peer_id=self.peer.id)
+            self.share.pause_peer(self.sess, self.peer.id)
             log.info("share_anywhere_peer_offline", session_id=self.sess.id)
         self.online = False
 
@@ -121,6 +141,7 @@ class ChannelProtocol:
     def _on_message(self, m: Any) -> None:
         if self.state == "closed":
             return
+        self.last_rx = self.loop.time()
         if isinstance(m, (bytes, bytearray)):
             if self.state != "ready":
                 return self._fail()  # file bytes before authentication
@@ -188,10 +209,50 @@ class ChannelProtocol:
                    "resume_token": peer.resume_token, "peer_status": peer.status,
                    "mac": auth_mac(sess.key, "pc", fp_pc, fp_browser)})
         log.info("share_anywhere_authenticated", session_id=sess.id, resumed=resumed)
+        self.told_status = peer.status
+        self._schedule_watch()
+        if sess.direction == "send":
+            from app.services.share_channel_send import Sender
 
-    # ---- after authentication (sections 14; the transfers come in M12/M13) ----------------------------------
+            self.sender = Sender(self)
+            if peer.status == "allowed":  # a device that was allowed before it reconnected
+                for m in self.sender.files_messages():
+                    self.send(m)
+
+    # ---- keep-alive ----------------------------------------------------------------------------------------
+    def _schedule_watch(self) -> None:
+        self._watch = self.loop.call_later(min(5.0, self.svc.silence_s / 3), self._check_silence)
+
+    def _check_silence(self) -> None:
+        self._watch = None
+        if self.state != "ready":
+            return
+        if self.loop.time() - self.last_rx > self.svc.silence_s:
+            log.info("share_anywhere_silent", session_id=self.sess.id)
+            return self.close()
+        self._schedule_watch()
+
+    # ---- the PC user decided, or the share changed ---------------------------------------------------------
+    def peer_changed(self) -> None:
+        if self.state != "ready" or self.peer is None:
+            return
+        status = self.peer.status
+        if status != self.told_status:
+            self.told_status = status
+            self.send({"t": "status", "peer_status": status})
+            if status == "denied":
+                self.online = False  # declined, not offline
+                return self.close(CLOSE_AFTER_FAIL_S)
+        if self.sender is not None and status == "allowed":
+            for m in self.sender.files_messages():  # after Allow, and whenever the share's files change
+                self.send(m)
+            self.sender.peer_changed()
+
+    # ---- after authentication (section 14; sending in share_channel_send.py, receiving comes in M13) ---------
     def on_control(self, msg: dict) -> None:
         t = msg.get("t")
+        if self.sender is not None and self.sender.on_control(msg):
+            return
         if t == "ping":
             self.send({"t": "pong"})
         elif t == "conn" and self.peer is not None:
