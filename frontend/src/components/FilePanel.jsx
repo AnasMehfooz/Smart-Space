@@ -102,7 +102,7 @@ function Body({ id, focus, onClose }) {
     return () => clearTimeout(tm);
   }, [confirm]);
 
-  const refresh = () => ["file", "files", "search", "stats", "privacy", "workspace"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+  const refresh = () => ["file", "files", "privacy", "workspace"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
   const remove = async () => {
     if (!confirm) return setConfirm(true);
     try {

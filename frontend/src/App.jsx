@@ -11,13 +11,11 @@ import { ShowFileListener } from "./components/ShellBridge";
 import { MiniOrb, Spinner } from "./components/ui";
 import Onboarding from "./pages/Onboarding";
 import Home from "./pages/Home";
-import Search from "./pages/Search";
 import Chat from "./pages/Chat";
 import Settings from "./pages/Settings";
 import Share from "./pages/Share";
 
-// "privacy" is the old name of Settings (its privacy part is the last section there)
-const PAGES = { home: Home, search: Search, chat: Chat, share: Share, settings: Settings, privacy: Settings };
+const PAGES = { home: Home, chat: Chat, share: Share, settings: Settings };
 
 export default function App() {
   const route = useRoute();
@@ -80,7 +78,7 @@ function Shell({ route }) {
     );
   }
 
-  const page = route.page === "privacy" ? "settings" : PAGES[route.page] ? route.page : "home";
+  const page = PAGES[route.page] ? route.page : "home";
   const Page = PAGES[page];
   return (
     <>

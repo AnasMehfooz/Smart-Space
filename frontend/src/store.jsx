@@ -93,7 +93,7 @@ export function LiveProvider({ children }) {
       if (timer.current) return;
       timer.current = setTimeout(() => {
         timer.current = null;
-        for (const key of ["files", "stats", "workspace", "privacy", "search"]) qc.invalidateQueries({ queryKey: [key] });
+        for (const key of ["files", "workspace", "privacy"]) qc.invalidateQueries({ queryKey: [key] });
       }, 700);
     };
     (async () => {
