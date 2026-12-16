@@ -511,7 +511,8 @@
   function setStatus(status) {
     info.peer_status = status;
     if (status === "denied") return end("denied");
-    if (status !== "allowed") { show("waiting"); return; }
+    // receive: the device picks files at once; accepting them on the PC also lets the device in (one approval)
+    if (status !== "allowed" && info.direction === "send") { show("waiting"); return; }
     if (info.direction === "send") show("send");
     else { $("receive-title").textContent = "Send files to " + (info.pc_name || "the PC"); show("receive"); }
   }

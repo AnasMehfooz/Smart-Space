@@ -1,7 +1,8 @@
 // Share: send files to a phone or another PC, or receive files from it, through a page in that device's browser.
-// End-to-end encrypted for both "Same Wi-Fi" and "Anywhere" (backend mode "anywhere": PC + Cloudflare quick
-// tunnel, WebRTC data channel). Sharing stays off until the user turns it on. A link lives only while its card is
-// shown here: the card keeps it alive every 25 s and ends it when it closes. The PC allows every device and offer.
+// End-to-end encrypted for both "Same Wi-Fi" (the PC's own listener) and "Anywhere" (a Cloudflare quick tunnel); the
+// files go over a WebRTC data channel. Sharing stays off until the user turns it on. A link lives only while its card
+// is shown here: the card keeps it alive every 25 s and ends it when it closes. Send: the PC allows the device.
+// Receive: the PC accepts each set of files, and accepting the first one lets the device in.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -284,6 +285,7 @@ function LiveCard({ direction, fileIds, network, onClose, onRetry }) {
   const peers = s?.peers || [];
   const offers = Object.entries(share.offers);
   const label = (peerId) => peers.find((p) => p.id === peerId)?.label || t("share.device");
+  // send: Allow the device. Receive: one question, about its files (accepting lets the device in too)
   const waiting = peers.filter((p) => p.status === "waiting_approval" && (send || !offers.some(([, o]) => o.peerId === p.id)));
   const allowed = peers.filter((p) => p.status === "allowed");
 
@@ -340,15 +342,17 @@ function LiveCard({ direction, fileIds, network, onClose, onRetry }) {
               <Smartphone size={16} />
               <div className="min0 grow">
                 <div className="h3">{t("share.opened", { who: p.label })}</div>
-                <div className="muted tiny">{send ? t("share.askDownload") : t("share.askSend")}</div>
+                <div className="muted tiny">{send ? t("share.askDownload") : t("share.choosing")}</div>
               </div>
               <div className="row gap6">
                 <button className="btn sm ghost" onClick={() => share.deny(p.id)}>
                   {t("share.deny")}
                 </button>
-                <button className="btn sm primary" onClick={() => share.allow(p.id)}>
-                  {t("share.allow")}
-                </button>
+                {send && (
+                  <button className="btn sm primary" onClick={() => share.allow(p.id)}>
+                    {t("share.allow")}
+                  </button>
+                )}
               </div>
             </motion.div>
           ))}
