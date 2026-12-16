@@ -40,6 +40,7 @@ TOPIC = "share"
 LAN_TTL_S = 10 * 60            # a Same Wi-Fi link works for 10 minutes until a device has connected
 ANYWHERE_TTL_S = 60 * 60       # an Anywhere link works for 1 hour until a device has connected
 IDLE_TTL_S = 30 * 60           # an open session with no activity for 30 minutes closes itself
+HOLD_S = 90                    # a held share (the app's popup is open) ends this long after the app's last keepalive
 TOMBSTONE_S = 60 * 60          # an expired session answers 410 (not 404) for this long
 MAX_CODE_ATTEMPTS = 5          # wrong codes (or keys) per session, then the session is locked
 MAX_AUTH_FAILS = 3             # Anywhere: failed authentications per session, then the session is locked
@@ -263,6 +264,9 @@ class ShareSession:
     #                                                                 counts for nothing
     last_activity: float = field(default_factory=time.time)
     ended_at: float | None = None
+    # encrypted shares: "local" = the same network only (no STUN, the files never leave it), "internet" = anywhere
+    network: str = "internet"
+    hold: bool = False                 # lives while the app keeps it (keepalive), not by a fixed link time
 
     @property
     def is_open(self) -> bool:
@@ -365,10 +369,13 @@ class ShareService:
         return (self.ctx.workspace.require_root().resolve() / rel_path).resolve()
 
     # ---- sessions ---------------------------------------------------------------------------------------
-    def create(self, mode: str, direction: str, file_ids: list[int] | None, host: str | None) -> ShareSession:
+    def create(self, mode: str, direction: str, file_ids: list[int] | None, host: str | None,
+               network: str = "internet", hold: bool = False) -> ShareSession:
         """Make a session in memory (the caller starts the share server). Validates everything first."""
         if mode not in ("lan", "anywhere"):
             raise AppError("VALIDATION_ERROR", "mode must be 'lan' or 'anywhere'")
+        if network not in ("local", "internet"):
+            raise AppError("VALIDATION_ERROR", "network must be 'local' or 'internet'")
         if direction not in ("send", "receive"):
             raise AppError("VALIDATION_ERROR", "direction must be 'send' or 'receive'")
         self.ctx.workspace.require_root()
@@ -384,7 +391,8 @@ class ShareService:
                 slug=self._new_slug(LAN_SLUG_LEN if lan else ANYWHERE_SLUG_LEN),
                 key=secrets.token_urlsafe(18),  # 144 bits; Anywhere: the only secret, in the link fragment
                 code=f"{secrets.randbelow(10**6):06d}" if lan else None, host=host if lan else None,
-                created_at=now, expires_at=now + (LAN_TTL_S if lan else ANYWHERE_TTL_S))
+                created_at=now, expires_at=now + (HOLD_S if hold else LAN_TTL_S if lan else ANYWHERE_TTL_S),
+                network=network, hold=hold)
             for sf in self._snapshot(sess, list(file_ids or [])):
                 sf.index = sess.next_index
                 sess.next_index += 1
@@ -450,6 +458,14 @@ class ShareService:
         self.anywhere.notify(sess)
         return sess
 
+    def keepalive(self, session_id: str) -> None:
+        """POST /share/sessions/{id}/keepalive: the app still shows this share. A held share ends HOLD_S after the
+        last one (the app was closed or crashed), so a link never outlives the app's popup."""
+        sess = self.get(session_id)
+        if sess.hold:
+            with self._lock:
+                sess.expires_at = max(sess.expires_at, time.time() + HOLD_S)
+
     def close(self, session_id: str) -> None:
         """DELETE /share/sessions/{id}: the "Done" or "Cancel" button."""
         with self._lock:
@@ -513,6 +529,11 @@ class ShareService:
         with self._lock:
             sessions = list(self._sessions.values())
         for s in sessions:
+            if s.hold and s.is_open:
+                # held by the app's keepalive only: no link time and no idle time of its own
+                if now >= s.expires_at:
+                    self._end(s, "expired", "link_expired" if s.status == "waiting" else "app_closed")
+                continue
             if s.status in ("waiting", "locked") and now >= s.expires_at:
                 self._end(s, "expired", "link_expired")
             elif s.status == "connected" and s.allowed_peer() is None and now >= s.expires_at + LAN_TTL_S:
@@ -537,16 +558,20 @@ class ShareService:
         return {"addresses": addresses, "preferred": preferred, "port": self.port, "connected": bool(preferred),
                 "pc_name": self.pc_name, "anywhere": self.anywhere.status()}
 
-    async def open_session(self, mode: str, direction: str, file_ids: list[int] | None) -> ShareSession:
+    async def open_session(self, mode: str, direction: str, file_ids: list[int] | None, network: str = "internet",
+                           hold: bool = False) -> ShareSession:
         """POST /share/sessions: validate, make the session, then start the share server if it isn't running (Same
         Wi-Fi) or host the session's room on the connection server (Anywhere; the PC only connects out)."""
+        if mode == "anywhere" and self.anywhere.pc is not None and not self.ctx.settings.get("sharing_enabled"):
+            # GDPR: the tunnel is Cloudflare's; the user turns sharing on after the app said what Cloudflare sees
+            raise AppError("SHARING_OFF", "Turn on sharing in Smart Space first")
         if mode == "lan":
             _, preferred = lan_addresses()
             if not preferred:
                 raise AppError("NO_NETWORK", "Connect to Wi-Fi to share")
         else:
             preferred = None
-        sess = self.create(mode, direction, file_ids, preferred)
+        sess = self.create(mode, direction, file_ids, preferred, network, hold)
         try:
             if mode == "lan":
                 await self.ensure_server()
@@ -1353,6 +1378,8 @@ class ShareService:
             "url": url, "qr_url": qr_url, "code": sess.code,
             "expires_at": _iso(sess.expires_at), "files": files, "peers": peers,
             "save_folder": RECEIVED_DIR if sess.direction == "receive" else None,
+            "network": sess.network if sess.mode == "anywhere" else None, "hold": sess.hold,
+            "link_ready": self.anywhere.link_ready_for(sess) if sess.mode == "anywhere" else True,
         }
 
     def check_code(self, sess: ShareSession, code: str | None, key: str | None) -> bool:

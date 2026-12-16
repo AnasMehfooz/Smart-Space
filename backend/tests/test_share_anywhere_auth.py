@@ -4,6 +4,7 @@ resume without a second Allow."""
 
 import asyncio
 
+from app.services import share_anywhere as anywhere_mod
 from tests.conftest import wait_for
 from tests.share_anywhere_utils import Browser, ManInTheMiddle
 from tests.share_utils import names, wait_event
@@ -97,8 +98,8 @@ def test_a_man_in_the_middle_is_caught(anywhere):
         victim = Browser(signal.url, sess.slug)
         mitm = ManInTheMiddle(signal.url, sess.slug)
         await mitm.connect(victim)
-        assert victim.fingerprints()[0] != ctx.share.anywhere.hosts[sess.id].links[
-            mitm.to_pc.joined["peer"]].pc.localDescription.sdp.split("a=fingerprint:sha-256 ")[1].split()[0]
+        assert victim.fingerprints()[0] != anywhere_mod.fingerprint(ctx.share.anywhere.hosts[sess.id].links[
+            mitm.to_pc.joined["peer"]].pc.localDescription.sdp)
         reply = await victim.auth(sess.key)  # the real key, relayed untouched
         assert reply == {"t": "auth_fail"}
         await mitm.close()
@@ -343,3 +344,15 @@ def test_ping_and_connection_type(anywhere):
     d = wait_event(events, "peer_connection")
     assert d == {"session_id": sess.id, "peer_id": peer.id, "connection": "relay"}
     assert c.get(f"/api/v1/share/sessions/{s['id']}").json()["peers"][0]["connection"] == "relay"
+
+
+def test_fingerprint_text_covers_every_line():
+    """All fingerprint lines count, in a canonical order: a line added by someone in the middle (DTLS would accept
+    any listed fingerprint) changes the text, so the proof no longer matches. A browser that re-writes the SDP and
+    keeps one line is not a problem: it uses the offer text as received."""
+    real = "v=0\r\na=fingerprint:sha-256 aa:bb\r\na=fingerprint:sha-512 CC:DD\r\n"
+    same = "v=0\r\na=fingerprint:SHA-512 cc:dd\r\na=fingerprint:sha-256 AA:BB\r\n"
+    added = real + "a=fingerprint:sha-256 EE:FF\r\n"
+    assert anywhere_mod.fingerprint(real) == anywhere_mod.fingerprint(same) == "sha-256 AA:BB,sha-512 CC:DD"
+    assert anywhere_mod.fingerprint(added) != anywhere_mod.fingerprint(real)
+    assert anywhere_mod.fingerprint("v=0") is None

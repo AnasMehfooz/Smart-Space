@@ -195,8 +195,8 @@ def test_lan_sessions_are_unchanged_by_anywhere(anywhere, monkeypatch):
 
 def test_fingerprint_parsing():
     sdp = "v=0\r\na=fingerprint:sha-256 ab:CD:01\r\na=setup:actpass\r\n"
-    assert anywhere_mod.fingerprint(sdp) == "AB:CD:01"
-    assert anywhere_mod.fingerprint("v=0\r\na=fingerprint:sha-1 AA\r\n") is None
+    assert anywhere_mod.fingerprint(sdp) == "sha-256 AB:CD:01"
+    assert anywhere_mod.fingerprint("v=0\r\na=fingerprint:sha-256\r\n") is None  # no value
     assert anywhere_mod.fingerprint(None) is None
 
 

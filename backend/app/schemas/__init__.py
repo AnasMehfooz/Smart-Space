@@ -504,6 +504,10 @@ class ShareSessionIn(BaseModel):
     mode: Literal["lan", "anywhere"] = "lan"
     direction: Literal["send", "receive"]
     file_ids: list[int] | None = Field(default=None, max_length=500)
+    # mode "anywhere" (encrypted): "local" = only devices on the same network (no STUN), "internet" = anywhere
+    network: Literal["local", "internet"] = "internet"
+    # the share lives while the app sends POST .../keepalive (at least every 30 s), not by a fixed link time
+    hold: bool = False
 
 
 class ShareDecisionIn(BaseModel):
@@ -539,6 +543,10 @@ class ShareSessionOut(BaseModel):
     files: list[ShareFileOut]
     peers: list[SharePeerOut]
     save_folder: str | None = None
+    network: Literal["local", "internet"] | None = None
+    hold: bool = False
+    # false while the free tunnel's new address isn't in DNS yet (event link_ready when it is): don't show the link
+    link_ready: bool = True
 
 
 class ShareTransferOut(BaseModel):

@@ -27,13 +27,19 @@ async def network(ctx=Depends(get_ctx)):
 @router.post("/sessions", response_model=ShareSessionOut, status_code=201,
              summary="Start a share (send: file_ids) or a receive; starts the share server")
 async def create_session(body: ShareSessionIn, ctx=Depends(get_ctx)):
-    sess = await ctx.share.open_session(body.mode, body.direction, body.file_ids)
+    sess = await ctx.share.open_session(body.mode, body.direction, body.file_ids, body.network, body.hold)
     return _out(ctx, sess)
 
 
 @router.get("/sessions/{session_id}", response_model=ShareSessionOut)
 def get_session(session_id: str, ctx=Depends(get_ctx)):
     return _out(ctx, ctx.share.get(session_id))
+
+
+@router.post("/sessions/{session_id}/keepalive", status_code=204, response_class=Response,
+             summary="The app still shows this share (hold: true). Send at least every 30 s; it ends 90 s after the last")
+def keepalive(session_id: str, ctx=Depends(get_ctx)):
+    ctx.share.keepalive(session_id)
 
 
 @router.post("/sessions/{session_id}/files", response_model=ShareSessionOut, summary="Add files (send only)")
@@ -82,7 +88,7 @@ def clear_transfers(ctx=Depends(get_ctx)):
 
 @router.get("/events", summary="SSE: peer_joined, offer, peer_connection, peer_offline, transfer_started, "
                                "transfer_progress, transfer_paused, "
-                               "transfer_done, transfer_failed, code_locked, anywhere_down, session_expired, "
+                               "transfer_done, transfer_failed, code_locked, anywhere_down, link_ready, session_expired, "
                                "session_closed")
 async def events(request: Request, ctx=Depends(get_ctx)):
     async def gen():

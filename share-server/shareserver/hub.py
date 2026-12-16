@@ -58,6 +58,7 @@ class Room:
     joins: deque = field(default_factory=deque)  # times of joins in the last hour
     rejoins: dict[str, str] = field(default_factory=dict)  # every device that joined: id -> rejoin token
     next_peer: int = 1
+    stun: bool = True  # False: same network only, the devices get no STUN/TURN servers
 
     @property
     def tag(self) -> str:
@@ -127,11 +128,12 @@ class Hub:
                 room.host, room.host_dropped_at, room.ip = sock, None, ip
                 event("room_back", room)
             else:
-                room = Room(slug, secret, ip, now + min(ttl, self.s.room_ttl_max_s), sock)
+                room = Room(slug, secret, ip, now + min(ttl, self.s.room_ttl_max_s), sock,
+                            stun=msg.get("network") != "local")
                 event("room_open", room, rooms=len(self.rooms) + 1)
             self.rooms[slug] = room
         await sock.send({"t": "hosted"})
-        await sock.send({"t": "ice", "iceServers": ice_servers(self.s, slug)})
+        await sock.send({"t": "ice", "iceServers": ice_servers(self.s, slug, stun=room.stun)})
         for p in room.peers.values():  # browsers still connected while the PC was away (it may still have a
             await sock.send({"t": "peer_joined", "peer": p.id, "replay": True})  # live peer connection with them)
         return room
@@ -207,7 +209,7 @@ class Hub:
         room.peers[peer.id] = peer
         room.rejoins[peer.id] = peer.rejoin
         await sock.send({"t": "joined", "peer": peer.id, "rejoin": peer.rejoin})
-        await sock.send({"t": "ice", "iceServers": ice_servers(self.s, slug)})
+        await sock.send({"t": "ice", "iceServers": ice_servers(self.s, slug, stun=room.stun)})
         await _quiet_send(room.host, {"t": "peer_joined", "peer": peer.id})
         event("peer_joined", room, peers=len(room.peers), joins=len(room.joins))
         return room, peer

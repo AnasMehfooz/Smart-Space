@@ -209,9 +209,44 @@ who sniffs the traffic could see the files. The frontend should show "Use this o
 Wi-Fi." (Anywhere, Part B, is encrypted.) On first use Windows may ask to allow Smart Space through the firewall;
 if that is blocked the other device can't open the page, while `/share/network` still answers.
 
+## Share, encrypted (what the app uses: `mode: "anywhere"`)
+
+The app shares only this way, also on the same Wi-Fi, so files are always end-to-end encrypted (WebRTC data channel,
+DTLS, plus a key in the link that both sides prove with HMAC, bound to both DTLS fingerprints). It costs nothing and
+needs no account or server of ours: while a share is open, the backend runs the connection server itself on
+`127.0.0.1:<random>` and makes it reachable with a Cloudflare quick tunnel (`cloudflared`, shipped next to the
+backend; `SS_CLOUDFLARED` overrides the path). The tunnel starts with the first open share and stops 8 s after the
+last one. Cloudflare only connects the two devices: it sees the other device's IP address, never files, their names
+or the key (the key is in the link's `#k=` fragment, which browsers never send). STUN is `stun.cloudflare.com` only,
+and only for `network: "internet"`; no relay (TURN) is used.
+
+**Opt-in (GDPR).** Setting `sharing_enabled` is `false` by default. Until the user turns it on (after the notice above),
+`POST /share/sessions` with `mode: "anywhere"` answers 403 `SHARING_OFF`. `PUT /settings {"sharing_enabled": true}`.
+
+| Method + path | Notes |
+|---|---|
+| `POST /share/sessions` `{mode: "anywhere", direction, file_ids?, network: "local"\|"internet", hold: true}` | 201 Session (takes a few seconds the first time: it starts the tunnel). `network: "local"`: only a device on the same network can connect (no STUN, so only local addresses). `hold: true`: the share has no fixed link time; it lives while the app sends keepalives. 403 `SHARING_OFF`; 503 `ANYWHERE_UNAVAILABLE` with `details.reason`: `not_installed` (no cloudflared), `no_internet`, `tunnel_failed`, `server` |
+| `POST /share/sessions/{id}/keepalive` | 204. Send at least every 30 s while the share popup is open (the app sends every 25 s). A held share ends 90 s after the last keepalive (`session_expired`, reason `link_expired` if nobody joined, else `app_closed`) |
+| `GET /share/network` | `anywhere: {available, reason}`: `not_installed` or `no_internet` |
+
+Session adds `network`, `hold` and `link_ready`. **Show the link and QR code only when `link_ready` is true.** A new
+quick-tunnel address must first appear in Cloudflare's DNS; the backend checks that (DNS over HTTPS at
+cloudflare-dns.com, never the PC's own resolver, which would remember "no such name") and sends the event
+`link_ready` when it does. Usually seconds; in December 2026 Cloudflare took 5-20 minutes
+([cloudflared#1835](https://github.com/cloudflare/cloudflared/issues/1835)). If it never appears within 20 minutes,
+the open shares end with `session_expired {reason: "anywhere_down"}`. Peers have `connection: "direct"\|"relay"`.
+
+More events: `link_ready {}`; `anywhere_down {reason: "server_down"}` (the connection server is unreachable; it keeps
+retrying); `peer_connection {peer_id, connection}`; `peer_offline {peer_id}` (the device dropped; its page reconnects
+by itself). `session_expired {reason: "anywhere_down"}` when the tunnel died or never became reachable.
+
+The page for the other device is `backend/app/share_page/` (`index.html`, `share.css`, `rtc.js`), served by the
+connection server with a strict CSP (`connect-src 'self' wss://<tunnel host>`, no inline scripts). It keeps received
+pieces in IndexedDB (verified with SHA-256) so a dropped connection resumes, and reconnects by itself.
+
 ## Settings (defaults)
 
 `language "en"`, `quick_search_shortcut "Alt+Space"`, `max_file_size_mb 100`, `max_pdf_pages 500`,
 `index_on_battery false`, `index_cpu_threads cores/2`, `summaries_enabled true` (false on tier 0),
 `llm_idle_unload_min 10`, `llm_preload false`, `chunk_target_chars 1600`, `chunk_overlap_chars 240`,
-`search_top_k 10`, `rag_top_k 6`, `autostart false`. The shortcut, language and autostart are applied by the frontend/Tauri.
+`search_top_k 10`, `rag_top_k 6`, `autostart false`, `sharing_enabled false`. The shortcut, language and autostart are applied by the frontend/Tauri.

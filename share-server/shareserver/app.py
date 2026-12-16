@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import hmac
 import json
 import logging
 
@@ -33,7 +34,11 @@ class Page:
         self.html = ""
         try:
             html = (page_dir / "index.html").read_text(encoding="utf-8")
-            for name, ctype in ASSETS.items():
+            assets = dict(ASSETS)
+            if (page_dir / "rtc.js").is_file():  # the encrypted (WebRTC) page script, when the page has it
+                html = html.replace("/s/{{SLUG}}/share.js", "/s/{{SLUG}}/rtc.js")
+                assets = {"rtc.js": ASSETS["share.js"], "share.css": ASSETS["share.css"]}
+            for name, ctype in assets.items():
                 body = (page_dir / name).read_bytes()
                 stem, ext = name.rsplit(".", 1)
                 hashed = f"{stem}.{hashlib.sha256(body).hexdigest()[:12]}.{ext}"
@@ -61,6 +66,11 @@ class WsSocket:
 
 
 def client_ip(settings: Settings, scope_client, headers) -> str:
+    if settings.trust_cf and scope_client is not None and scope_client.host in ("127.0.0.1", "::1"):
+        cf = headers.get("cf-connecting-ip")
+        if cf:
+            return cf.strip()  # set by Cloudflare's edge, through cloudflared on 127.0.0.1 (a device on the Wi-Fi
+                               # connects directly, so its own header is never believed)
     if settings.trust_proxy:
         xff = headers.get("x-forwarded-for")
         if xff:
@@ -94,15 +104,17 @@ def create_app(settings: Settings | None = None, hub: Hub | None = None) -> Fast
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.state.hub, app.state.settings = hub, settings
 
-    csp = ("default-src 'self'; connect-src 'self'" + (f" wss://{settings.public_host}" if settings.public_host else "")
-           + "; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
-           "form-action 'self'")
+    def csp() -> str:  # public_host can be set after start (the tunnel's name is known only then)
+        return ("default-src 'self'; connect-src 'self'" + (f" wss://{settings.public_host}" if settings.public_host else "")
+                + "".join(f" ws://{o}" for o in settings.lan_origins)
+                + "; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+                "form-action 'self'")
 
     @app.middleware("http")
     async def headers(request, call_next):
         resp = await call_next(request)
         resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        resp.headers["Content-Security-Policy"] = csp
+        resp.headers["Content-Security-Policy"] = csp()
         resp.headers["Referrer-Policy"] = "no-referrer"
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["X-Content-Type-Options"] = "nosniff"
@@ -160,6 +172,11 @@ def create_app(settings: Settings | None = None, hub: Hub | None = None) -> Fast
 
     @app.websocket("/ws/host")
     async def ws_host(ws: WebSocket):
+        if settings.host_token:
+            given = ws.headers.get("x-ss-host-token", "")
+            if not hmac.compare_digest(given.encode(), settings.host_token.encode()):
+                await ws.close(1008)  # before accept: only this PC may open rooms
+                return
         if not await admitted(ws):
             return
         sock = WsSocket(ws)

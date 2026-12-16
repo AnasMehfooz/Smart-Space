@@ -11,8 +11,8 @@ Both ends prove they know it, bound to the DTLS fingerprints each of them really
                     "mac": b64(HMAC_SHA256(key, "ss-auth-v1|pc|" + fp_pc + "|" + fp_browser))}
                    or {"t":"auth_fail"}, then the channel closes
 
-key is the UTF-8 text of the k value; fp_* is the a=fingerprint:sha-256 value (upper case, with colons) of the PC's
-and the browser's SDP; b64 is standard base64. A server that swapped the SDP to sit in the middle has its own
+key is the UTF-8 text of the k value; fp_* is every a=fingerprint line of the PC's and the browser's SDP as one
+canonical text (share_anywhere.fingerprint: "sha-256 AB:..,sha-512 CD:..", sorted); b64 is standard base64. A server that swapped the SDP to sit in the middle has its own
 DTLS certificates, so the two sides see different fingerprints and the MACs don't match. Three failed
 authentications lock the session.
 

@@ -32,6 +32,9 @@ DEFAULTS: dict[str, Any] = {
     "search_top_k": 10,
     "rag_top_k": 6,
     "autostart": False,
+    # GDPR: sharing goes through a Cloudflare tunnel, which sees the other device's IP address (never files, names
+    # or keys). Off until the user turned it on after reading that.
+    "sharing_enabled": False,
 }
 
 
@@ -54,6 +57,7 @@ class SettingsUpdate(BaseModel):
     search_top_k: Annotated[StrictInt, Field(ge=1, le=100)] | None = None
     rag_top_k: Annotated[StrictInt, Field(ge=1, le=20)] | None = None
     autostart: StrictBool | None = None
+    sharing_enabled: StrictBool | None = None
 
     @model_validator(mode="after")
     def _overlap_smaller_than_target(self):

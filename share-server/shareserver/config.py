@@ -22,6 +22,13 @@ class Settings:
     turn_host: str = ""            # where coturn listens; defaults to public_host
     turn_secret: str = ""          # coturn static-auth-secret; empty = STUN only
     trust_proxy: bool = False      # take the client IP from X-Forwarded-For (only behind Caddy)
+    # Run by the PC itself behind a Cloudflare quick tunnel (the free setup): the client IP comes from
+    # CF-Connecting-IP, STUN is Cloudflare's, and only the PC that knows host_token may open rooms.
+    trust_cf: bool = False
+    stun_urls: list[str] = field(default_factory=list)  # e.g. ["stun:stun.cloudflare.com:3478"]; used when turn_host is empty
+    host_token: str = ""           # when set, /ws/host needs the X-SS-Host-Token header with this value
+    # "<ip>:<port>" where the PC also serves Same Wi-Fi shares over plain http (CSP ws:// origins); set while open
+    lan_origins: list[str] = field(default_factory=list)
     page_dir: Path = field(default_factory=_default_page_dir)
     # limits (section 12.2)
     max_message: int = 64 * 1024

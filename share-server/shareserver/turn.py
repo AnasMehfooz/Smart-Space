@@ -24,10 +24,14 @@ def turn_credentials(secret: str, slug: str, ttl_s: int, now: float | None = Non
     return username, base64.b64encode(mac).decode()
 
 
-def ice_servers(settings: Settings, slug: str, now: float | None = None) -> list[dict]:
-    host = settings.turn_host or settings.public_host
+def ice_servers(settings: Settings, slug: str, now: float | None = None, stun: bool = True) -> list[dict]:
+    """stun=False: the room is for the same network only (host candidates, nothing asks a server outside)."""
+    if not stun:
+        return []
+    host = settings.turn_host or (settings.public_host if not settings.stun_urls else "")
     if not host:
-        return []  # local development: host candidates only
+        # the PC's own server (quick tunnel): public STUN only, no relay of ours; local development: nothing
+        return [{"urls": list(settings.stun_urls)}] if settings.stun_urls else []
     servers: list[dict] = [{"urls": [f"stun:{host}:3478"]}]
     if settings.turn_secret:
         username, credential = turn_credentials(settings.turn_secret, slug, settings.turn_ttl_s, now)

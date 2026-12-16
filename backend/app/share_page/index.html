@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex, nofollow">
-<meta name="color-scheme" content="light">
+<meta name="color-scheme" content="light dark">
 <title>Smart Space</title>
 <link rel="stylesheet" href="/s/{{SLUG}}/share.css">
 </head>
@@ -13,13 +13,14 @@
 <header class="top">
   <span class="brand">Smart Space</span>
   <span class="pc" id="pc-name" hidden></span>
+  <span class="chip" id="conn" hidden></span>
 </header>
 
 <main id="app" aria-live="polite">
   <!-- 0. loading -->
   <section class="screen" id="s-loading">
     <div class="spinner" aria-hidden="true"></div>
-    <p class="muted">Connecting to the PC…</p>
+    <p class="muted" id="loading-text">Connecting to the PC…</p>
   </section>
 
   <!-- 1. enter the code -->
@@ -75,9 +76,9 @@
   <!-- 5. connection lost -->
   <section class="screen" id="s-lost" hidden>
     <div class="spinner" aria-hidden="true"></div>
-    <h1>Connection lost</h1>
+    <h1 id="lost-title">Connection lost</h1>
     <p>Trying again… <span class="muted" id="lost-next"></span></p>
-    <p class="muted">Keep this page open. Make sure this device is on the same Wi-Fi as the PC.</p>
+    <p class="muted" id="lost-where">Keep this page open. Make sure this device is on the same Wi-Fi as the PC.</p>
     <p class="muted" id="lost-hint" hidden>If the PC stopped sharing, you can close this page.</p>
   </section>
 

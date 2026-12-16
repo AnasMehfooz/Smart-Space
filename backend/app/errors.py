@@ -49,6 +49,7 @@ ERROR_STATUS: dict[str, int] = {
     "PAYLOAD_TOO_LARGE": 413,
     "SHARE_LOCKED": 423,
     "ANYWHERE_UNAVAILABLE": 503,
+    "SHARING_OFF": 403,
 }
 
 

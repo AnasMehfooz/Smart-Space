@@ -5,12 +5,13 @@
 **A local-first, privacy-focused AI file manager.**<br/>
 Search your files by meaning and chat with them. Everything runs on your own computer.
 
+![Version 0.1.0](https://img.shields.io/badge/version-0.1.0%20MVP-F5D547)
+![Windows](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows&logoColor=white)
+![Tauri](https://img.shields.io/badge/Tauri%20v2-desktop-24C8DB?logo=tauri&logoColor=white)
+![React](https://img.shields.io/badge/React%2019-UI-61DAFB?logo=react&logoColor=black)
 ![Python 3.11](https://img.shields.io/badge/python-3.11-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-backend-009688?logo=fastapi&logoColor=white)
 ![llama.cpp](https://img.shields.io/badge/llama.cpp-local%20LLM-555555)
-![LanceDB](https://img.shields.io/badge/LanceDB-vectors-6E56CF)
-![Tauri](https://img.shields.io/badge/Tauri%20v2-desktop-24C8DB?logo=tauri&logoColor=white)
-![Windows](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows&logoColor=white)
 
 </div>
 
@@ -19,6 +20,15 @@ and lets you ask questions like *"How much is my rent?"*. The answer cites the e
 No cloud, no account, no telemetry: the app only goes online when you download a model.
 
 > Software engineering capstone project, built from the *SMART SPACE Technical Specification (SDD) v0.1*.
+> MVP presentation: 23 November 2026.
+
+## Contents
+
+- [Features](#features) · [Privacy by design](#privacy-by-design) · [Status](#status) · [Install](#install)
+- [Development setup](#development-setup) · [Build the installer](#build-the-installer)
+- [How it works](#how-it-works) · [Tech stack](#tech-stack) · [Models and hardware](#models-and-hardware-tiers)
+- [Results](#results) · [Testing](#testing) · [Repository structure](#repository-structure)
+- [How we work](#how-we-work) · [Documentation](#documentation) · [Roadmap](#roadmap) · [Team](#team) · [License](#license)
 
 ## Features
 
@@ -27,15 +37,19 @@ No cloud, no account, no telemetry: the app only goes online when you download a
 - **Chat with your files.** Answers use only your documents, with numbered citations, follow-up questions,
   and German or English replies.
 - **Reads almost anything.** PDF, Word, PowerPoint, text, Markdown, CSV, plus photos and scanned PDFs through OCR.
-- **Summaries and tags.** Every file gets a short summary, a document type (invoice, contract, CV, lecture, …) and tags.
-- **Stays in sync.** A folder watcher picks up new, changed, renamed and deleted files within seconds.
-- **Fits your hardware.** It checks CPU, RAM and GPU, places the machine in one of five tiers, and recommends
-  models that run well on it.
-- **Privacy dashboard.** See everything the app stored, delete any part of it, and export your summaries.
+- **One-line AI description of every file**, plus a document type (invoice, contract, CV, lecture, …) and tags.
+- **Quick search from anywhere.** Press **Alt+Space** in any app, type, and open the file.
+- **Runs quietly in the tray** and can start with Windows. The folder is watched: new, changed and deleted files
+  are picked up within seconds.
+- **Fits your hardware.** It checks CPU, RAM and GPU, places the PC in one of five tiers, and recommends models
+  that run well on it. Models already on the PC are reused instead of downloaded again.
+- **Pauses by itself** on battery or when other programs need the CPU.
+- **Privacy page.** See everything the app stored, delete any part of it, and see the deletion history.
 
 ## Privacy by design
 
-- The backend listens only on `127.0.0.1` and every request needs a per-session token.
+- The backend listens only on `127.0.0.1`, and every request needs a per-session token. The installed app picks
+  a new random token and port on every start.
 - The only outbound traffic is a model download you start: HTTPS from allowlisted Hugging Face hosts,
   checked against a SHA-256 hash before use.
 - Your files are opened read-only and are never modified, moved or deleted. A test runs every purge mode and
@@ -44,35 +58,87 @@ No cloud, no account, no telemetry: the app only goes online when you download a
 
 ## Status
 
+**Version 0.1.0 (MVP).** What is in the MVP and what comes later is listed per area in
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#12-mvp-vs-future-per-area).
+
 | Part | Owner | Status |
 |---|---|---|
-| Backend: FastAPI sidecar with indexing, search, chat, models and privacy | Developer B | ✅ Working prototype, 88 automated tests |
-| Desktop app: Tauri v2 + React (main window, quick-search window) | Developer A | 🚧 In progress |
-| Packaging | Both | ✅ Backend builds and runs as a PyInstaller sidecar · 🚧 Tauri installer |
+| Backend: indexing, OCR, hybrid search, chat with citations, models, privacy | Developer B | ✅ MVP done |
+| Desktop app: onboarding, Home, chat, Settings, Privacy, tour, quick search, tray | Developer A | ✅ MVP done |
+| Windows installer with the backend bundled | Both | ✅ MVP done |
+| macOS, auto-update, quick view, GPU-aware auto-pause | Both | 🔜 After the MVP |
 
-## Example
+## Install
 
-Answers produced by the backend on the demo folder (Qwen2.5 3B running locally):
+1. Download `Smart Space_0.1.0_x64-setup.exe` (from a release, or build it yourself; see below).
+2. Run it. It installs for your user only and needs no admin rights. The app isn't signed yet, so Windows may say
+   "Windows protected your PC": click **More info → Run anyway**.
+3. Open **Smart Space** from the Start menu and follow the setup: your PC → AI models (about 2.4 GB, once) → your folder.
 
-> **You:** How much is my monthly rent and when did the lease start?<br/>
-> **Smart Space:** Your monthly rent is 950 Euro. The lease started on March 1, 2024. **[1]**<br/>
-> <sub>[1] Housing/Mietvertrag_2024.pdf</sub>
->
-> **You:** And how high is the deposit?<br/>
-> **Smart Space:** The security deposit is 2,850 Euro, divided into three installments. **[1]**
->
-> **You:** Wie hoch war meine Steuererstattung 2023?<br/>
-> **Smart Space:** Die Steuererstattung für 2023 betrug 1.240 Euro. **[1]**
->
-> **You:** What is the capital of Australia?<br/>
-> **Smart Space:** I could not find it in the indexed files.
+| What | Where |
+|---|---|
+| The app | `%LOCALAPPDATA%\Smart Space\` |
+| Its data (index, chats, models, logs) | `%APPDATA%\SmartSpace\` (Settings → Privacy → Open the data folder) |
+| Uninstall | Windows Settings → Apps → Smart Space |
 
-| Search query | Top result | How it matched |
-|---|---|---|
-| `rental contract` | `Housing/Mietvertrag_2024.pdf` | Meaning, across languages |
-| `Haftpflichtversicherung` | `Scans/Scanned_Insurance_Letter.pdf` | OCR of a scanned page |
-| `how much was the cappuccino` | `Images/receipt_coffee.png` | OCR of a photo |
-| `INV-20417` | `Finance/Invoice_Laptop_2024.pdf` | Exact keyword |
+## Development setup
+
+**You need:** Windows 10 or 11, [Node.js](https://nodejs.org/) 20+, [Rust](https://rustup.rs/),
+[uv](https://docs.astral.sh/uv/), and about 3 GB of free disk space for the smallest model set. A GPU is optional.
+
+```powershell
+git clone https://github.com/AnasMehfooz/Smart-Space.git
+cd Smart-Space
+
+# Backend: Python 3.11 environment with pinned dependencies
+uv --directory backend sync --python 3.11
+
+# llama.cpp server, pinned build, SHA-256 verified (goes to backend\bin\llama)
+powershell -ExecutionPolicy Bypass -File scripts\fetch_llama_server.ps1
+
+# Optional: demo folder with German and English documents, photos and a scanned PDF
+powershell -ExecutionPolicy Bypass -File scripts\make_demo_workspace.ps1
+
+# Desktop app: starts the backend from source by itself
+cd frontend
+npm install
+npm run tauri dev
+```
+
+In development the app runs the Python backend with `uv` on port 8765 (token `dev`) and keeps its data in
+`C:\SmartSpaceDemo`. Only one Smart Space can run at a time (dev or installed), so quit the other one first.
+
+### Backend on its own
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\dev_backend.ps1
+```
+
+Open **http://127.0.0.1:8765/docs**, click **Authorize**, enter `dev`, and try the endpoints. From Git Bash:
+
+```bash
+H="Authorization: Bearer dev"; B=http://127.0.0.1:8765/api/v1; J="Content-Type: application/json"
+curl -X POST -H "$H" $B/models/emb-mini/download             # 252 MB, activates itself when done
+curl -X POST -H "$H" $B/models/llm-3b/download               # 2.1 GB
+curl -X PUT  -H "$H" -H "$J" -d '{"root_path":"C:/path/to/Smart-Space/demo_workspace"}' $B/workspace
+curl -X POST -H "$H" $B/index/start
+curl -H "$H" $B/index/status
+curl -X POST -H "$H" -H "$J" -d '{"query":"rental contract"}' $B/search
+curl -X POST -H "$H" -H "$J" -d '{}' $B/chat/sessions         # returns {"id": 1, ...}
+curl -N -X POST -H "$H" -H "$J" -d '{"content":"How much is my rent?"}' $B/chat/sessions/1/messages
+```
+
+## Build the installer
+
+```powershell
+cd frontend
+npm install                 # once per PC, and after package.json changes
+npm run build:installer     # add -- -SkipBackend to reuse the last backend build
+```
+
+Output: `frontend\src-tauri\target\release\bundle\nsis\Smart Space_0.1.0_x64-setup.exe` (about 400 MB).
+The script builds the backend with PyInstaller, leaves out the NVIDIA-only CUDA engine (the Vulkan engine runs
+on NVIDIA, AMD and Intel graphics; the CPU engine covers the rest), and builds the app and a per-user NSIS installer.
 
 ## How it works
 
@@ -80,9 +146,9 @@ Answers produced by the backend on the demo folder (Qwen2.5 3B running locally):
 flowchart LR
     subgraph APP["Desktop app: Tauri v2"]
         UI["React UI<br/>main window + quick search"]
-        SHELL["Rust shell<br/>starts the backend, opens files"]
+        SHELL["Rust shell<br/>tray, shortcut, starts the backend"]
     end
-    subgraph BE["Backend: FastAPI sidecar, Python 3.11"]
+    subgraph BE["Backend: FastAPI, Python 3.11"]
         API["REST + SSE API<br/>127.0.0.1 only, bearer token"]
         IDX["Indexer<br/>scan, extract, OCR, chunk, embed"]
         SEARCH["Hybrid search<br/>vectors + BM25, RRF fusion"]
@@ -123,26 +189,51 @@ flowchart LR
 Reciprocal Rank Fusion and boosts files whose names match. **Chat** retrieves the best passages the same way,
 numbers them, and asks the local model to answer only from those passages and cite them as `[1]`, `[2]`.
 
+The full design, with every module of the app and the backend, is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+### Example
+
+Answers produced on the demo folder (Qwen2.5 3B running locally):
+
+> **You:** How much is my monthly rent and when did the lease start?<br/>
+> **Smart Space:** Your monthly rent is 950 Euro. The lease started on March 1, 2024. **[1]**<br/>
+> <sub>[1] Housing/Mietvertrag_2024.pdf</sub>
+>
+> **You:** And how high is the deposit?<br/>
+> **Smart Space:** The security deposit is 2,850 Euro, divided into three installments. **[1]**
+>
+> **You:** Wie hoch war meine Steuererstattung 2023?<br/>
+> **Smart Space:** Die Steuererstattung für 2023 betrug 1.240 Euro. **[1]**
+>
+> **You:** What is the capital of Australia?<br/>
+> **Smart Space:** I could not find it in the indexed files.
+
+| Search query | Top result | How it matched |
+|---|---|---|
+| `rental contract` | `Housing/Mietvertrag_2024.pdf` | Meaning, across languages |
+| `Haftpflichtversicherung` | `Scans/Scanned_Insurance_Letter.pdf` | OCR of a scanned page |
+| `how much was the cappuccino` | `Images/receipt_coffee.png` | OCR of a photo |
+| `INV-20417` | `Finance/Invoice_Laptop_2024.pdf` | Exact keyword |
+
 ## Tech stack
 
 | Area | Technology |
 |---|---|
-| Desktop shell | Tauri v2 (Rust) |
-| UI | React 18 (JavaScript), Vite, Tailwind CSS |
+| Desktop shell | Tauri v2 (Rust): tray, global shortcut, autostart, single instance |
+| UI | React 19 (JavaScript), Vite, Tailwind CSS v4, shadcn/Radix, TanStack Query, React Router |
 | Backend | FastAPI, Uvicorn, Pydantic v2, Server-Sent Events |
-| Language model runtime | llama.cpp `llama-server` (CUDA, Vulkan or CPU) with GGUF models |
+| Language model runtime | llama.cpp `llama-server` (Vulkan or CPU in the installer; CUDA in development) with GGUF models |
 | Embeddings | fastembed (ONNX Runtime), multilingual MiniLM or E5 |
 | OCR | RapidOCR (ONNX) |
 | Vector store | LanceDB |
 | Metadata and keyword search | SQLite with FTS5 |
 | Document parsing | PyMuPDF, python-docx, python-pptx, charset-normalizer |
 | File watching, hashing | watchdog, xxHash |
-| Packaging | PyInstaller (backend sidecar), Tauri bundler |
+| Packaging | PyInstaller (backend), Tauri bundler (NSIS installer) |
 
 ## Models and hardware tiers
 
-The app checks your hardware and recommends one model per role. You can pick any model; one that is too big for
-your tier gets a warning.
+The app checks your hardware and recommends one model per role.
 
 | Tier | Hardware | Recommended models |
 |---|---|---|
@@ -160,46 +251,7 @@ your tier gets a warning.
 | Qwen2.5 Instruct 1.5B / 3B / 7B / 14B, Q4_K_M | Language model | 1.1 / 2.1 / 4.7 / 9.0 GB |
 
 All models are listed in a data-only catalog ([`backend/app/models_catalog.json`](backend/app/models_catalog.json)),
-so you can swap in a newer model without changing code.
-
-## Getting started
-
-The desktop app is still in progress. Until it lands, you run and try the backend on its own.
-
-**You need:** Windows 10 or 11, [uv](https://docs.astral.sh/uv/), and about 3 GB of free disk space for the
-smallest model set. A GPU is optional.
-
-```powershell
-git clone https://github.com/AnasMehfooz/Smart-Space.git
-cd Smart-Space
-
-# Python 3.11 environment with pinned dependencies
-uv --directory backend sync --python 3.11
-
-# llama.cpp server, pinned build, SHA-256 verified (goes to backend\bin\llama)
-powershell -ExecutionPolicy Bypass -File scripts\fetch_llama_server.ps1
-
-# Optional: demo folder with German and English documents, photos and a scanned PDF
-powershell -ExecutionPolicy Bypass -File scripts\make_demo_workspace.ps1
-
-# Start the backend at http://127.0.0.1:8765 with token "dev"
-powershell -ExecutionPolicy Bypass -File scripts\dev_backend.ps1
-```
-
-Open **http://127.0.0.1:8765/docs**, click **Authorize**, enter `dev`, and try the endpoints. From Git Bash, the
-whole flow looks like this:
-
-```bash
-H="Authorization: Bearer dev"; B=http://127.0.0.1:8765/api/v1; J="Content-Type: application/json"
-curl -X POST -H "$H" $B/models/emb-mini/download             # 252 MB, activates itself when done
-curl -X POST -H "$H" $B/models/llm-3b/download               # 2.1 GB
-curl -X PUT  -H "$H" -H "$J" -d '{"root_path":"C:/path/to/Smart-Space/demo_workspace"}' $B/workspace
-curl -X POST -H "$H" $B/index/start
-curl -H "$H" $B/index/status
-curl -X POST -H "$H" -H "$J" -d '{"query":"rental contract"}' $B/search
-curl -X POST -H "$H" -H "$J" -d '{}' $B/chat/sessions         # returns {"id": 1, ...}
-curl -N -X POST -H "$H" -H "$J" -d '{"content":"How much is my rent?"}' $B/chat/sessions/1/messages
-```
+so a newer model can be swapped in without changing code.
 
 ## Results
 
@@ -212,8 +264,8 @@ Measured on the development laptop (Intel i5-12450H, 16 GB RAM, NVIDIA RTX 5060 
 | Chat with Qwen2.5 3B on the GPU | about 83 tokens/s, first answer about 3 s |
 | Summaries | about 2 s per file |
 | Search quality (32 German and English test queries) | correct file in the top 3: 97%, in the top 10: 100% |
-| Automated tests | 88 passing, about 2 minutes, fully offline |
 | Packaged backend (PyInstaller) | starts in about 4 s |
+| Installer | about 400 MB (Vulkan + CPU engines) |
 
 ## Testing
 
@@ -222,47 +274,77 @@ cd backend
 uv run --python 3.11 pytest -q
 ```
 
-The tests run offline with a small test embedder and a stand-in language model server. They cover the chunker,
-search ranking, hardware tiers, GPU memory planning, path safety, every file extractor, the API contract,
-resumable downloads, the purge safety guarantee, and a full end-to-end run: index, search, summaries, chat with
-citations, folder watching, model switching, purge and re-index.
+The backend tests (about 110 cases) run offline with a small test embedder and a stand-in language model server.
+They cover the chunker, search ranking, hardware tiers, GPU memory planning, path safety, every file extractor,
+the API contract, resumable downloads, the purge safety guarantee, and a full end-to-end run.
 
-## Documentation
-
-- [docs/API.md](docs/API.md): API guide for the frontend (onboarding flow, endpoints, live event streams)
-- [docs/openapi.json](docs/openapi.json): machine-readable API contract
-- [docs/TESTING_GUIDE.md](docs/TESTING_GUIDE.md): step-by-step backend test on the demo PC (also written for an AI assistant)
-- [backend/README.md](backend/README.md): backend setup, configuration, packaging and design decisions
+The desktop app is tested by hand with [docs/TESTING_GUIDE.md](docs/TESTING_GUIDE.md), and every change must pass
+the production build (`cd frontend` → `npx vite build`). Automated frontend tests and CI are planned.
 
 ## Repository structure
 
 ```
 Smart-Space/
-├── backend/                 FastAPI sidecar (Python 3.11)
+├── backend/                 FastAPI backend (Python 3.11)
 │   ├── app/                 API routes, services, schemas, prompts, model catalog
-│   ├── tests/               pytest suite, demo data generator, stand-in LLM, search eval
-│   ├── pyproject.toml       dependencies (exact versions in uv.lock)
-│   └── smartspace-backend.spec   PyInstaller build
-├── docs/                    API guide and OpenAPI contract
-├── scripts/                 dev server, llama.cpp download, demo data, backend build
-└── apps/desktop/            Tauri + React app (coming)
+│   └── tests/               pytest suite, demo data, stand-in LLM, search eval
+├── frontend/                Desktop app
+│   ├── src/                 React UI: pages, components, features (API + hooks), lib
+│   ├── src-tauri/           Rust shell: backend sidecar, windows, tray, shortcut, installer config
+│   └── scripts/             build-installer.ps1
+├── scripts/                 Backend dev server, llama.cpp download, demo data, backend build
+├── docs/                    Architecture, backlog, workflow, API guide and contract, testing guide
+├── PRODUCT.md               Product brief
+├── DESIGN.md                Visual design system
+└── CHANGELOG.md             Changes per version
 ```
+
+## How we work
+
+- **Tickets:** every piece of work is a GitHub issue, grouped into epics and milestones (`v0.1.0 MVP`, `v0.2.0`, …).
+  The full list is in [docs/BACKLOG.md](docs/BACKLOG.md).
+- **Branches:** one branch per ticket (`feat/…`, `fix/…`, `docs/…`), merged into `main` through a reviewed pull request.
+- **Commits:** small, one change each, with [Conventional Commits](https://www.conventionalcommits.org/) messages
+  (`feat(frontend): …`, `fix(backend): …`) that mention the ticket.
+- **Versions:** [Semantic Versioning](https://semver.org/). Each release is a git tag (`v0.1.0`) with notes in
+  [CHANGELOG.md](CHANGELOG.md).
+
+Details, including reviews, labels, meetings and the release checklist, are in [docs/WORKFLOW.md](docs/WORKFLOW.md).
+
+## Documentation
+
+| Document | For |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the whole system is built; MVP vs future per area |
+| [docs/BACKLOG.md](docs/BACKLOG.md) | Epics and tickets |
+| [docs/WORKFLOW.md](docs/WORKFLOW.md) | Git, tickets, reviews, versions, communication |
+| [docs/API.md](docs/API.md) · [docs/openapi.json](docs/openapi.json) | Backend API guide and contract |
+| [docs/TESTING_GUIDE.md](docs/TESTING_GUIDE.md) | Step-by-step test on the demo PC |
+| [backend/README.md](backend/README.md) | Backend setup, configuration, packaging, design decisions |
+| [PRODUCT.md](PRODUCT.md) · [DESIGN.md](DESIGN.md) | Product brief and design system |
 
 ## Roadmap
 
+**v0.1.0 (MVP)**
 - [x] Backend: indexing, OCR, hybrid search, chat with citations, model manager, privacy controls
-- [x] Backend packaged as a standalone sidecar
-- [ ] Desktop app: onboarding, home, search, chat, privacy and settings pages
-- [ ] Spotlight-style quick-search window on a global shortcut
-- [ ] Windows installer that bundles the backend
-- [ ] Test on a low-end machine (CPU only, 8 GB RAM)
-- [ ] Shrink the packaged backend (1.1 GB today)
-- [ ] Optional: reranker for high-end machines, Tesseract OCR fallback
+- [x] Desktop app: onboarding, Home, chat, Settings, Privacy, first-time tour
+- [x] Quick-search window on a global shortcut, tray, Start with Windows
+- [x] Windows installer that bundles the backend
+
+**Next (v0.2.0 and later)**
+- [ ] Quick view: preview images, PDFs, text and media inside the app
+- [ ] Auto-pause for games and GPU-heavy apps; low priority for background work
+- [ ] Auto-updater and a signed installer
+- [ ] Chat history, exclusions, tags and "can't be read" list in the app (backend ready)
+- [ ] Choose a model set; CUDA engine as an optional download
+- [ ] Light theme and German interface
+- [ ] macOS version
+- [ ] Automated frontend tests and CI
 
 ## Team
 
-Two-person team: **Developer A** builds the frontend and the desktop shell, **Developer B** builds the AI and
-backend.
+Two-person team: **Developer A** builds the desktop app (frontend and Rust shell), **Developer B** builds the
+backend and AI. See [docs/WORKFLOW.md](docs/WORKFLOW.md) for roles and how we work together.
 
 ## License
 
