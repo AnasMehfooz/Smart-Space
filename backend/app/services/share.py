@@ -197,6 +197,7 @@ class Upload:
     saved_rel_path: str | None = None
     transfer_id: int | None = None
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    pieces: set[int] = field(default_factory=set, repr=False)  # Anywhere: the 1 MiB pieces already written
 
 
 MAX_SENT_RANGES = 64  # disjoint slices remembered per device and file (a flood of tiny Range requests stays cheap)
