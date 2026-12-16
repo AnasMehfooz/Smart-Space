@@ -56,6 +56,7 @@ class Room:
     locked_peer: str | None = None
     locked_rejoin: str | None = None
     joins: deque = field(default_factory=deque)  # times of joins in the last hour
+    rejoins: dict[str, str] = field(default_factory=dict)  # every device that joined: id -> rejoin token
     next_peer: int = 1
 
     @property
@@ -147,13 +148,23 @@ class Hub:
             if p is not None and "data" in msg:
                 await _quiet_send(p.sock, {"t": "signal", "data": msg["data"]})
         elif t == "lock":
+            # one device per link. The PC sends it after the device authenticated, and again each time its own
+            # socket comes back, until the server answers "locked". The device's signaling socket may already be
+            # closed (its peer connection lives on without it): it is locked by its id all the same
             pid = msg.get("peer")
             if pid is None and len(room.peers) == 1:
                 pid = next(iter(room.peers))
-            p = room.peers.get(pid)
-            if p is not None and room.locked_peer is None:
-                room.locked_peer, room.locked_rejoin = p.id, p.rejoin
+            if room.locked_peer is None and isinstance(pid, str) and pid in room.rejoins:
+                room.locked_peer, room.locked_rejoin = pid, room.rejoins[pid]
+                for other in [q for q in room.peers.values() if q.id != pid]:  # anyone else still waiting
+                    del room.peers[other.id]
+                    await _quiet_send(other.sock, {"t": "error", "code": "already_used"})
+                    await _quiet_close(other.sock, 4000)
                 event("room_locked", room)
+            if room.locked_peer is not None and room.locked_peer == pid:
+                await sock.send({"t": "locked", "peer": pid})
+            else:  # an id this room never had (the server restarted), or the room is locked to another device
+                await sock.send({"t": "lock_failed", "peer": pid if isinstance(pid, str) else None})
         elif t == "close":
             await self.end(room, "closed")
             return False
@@ -194,6 +205,7 @@ class Hub:
             room.next_peer += 1
         room.joins.append(now)
         room.peers[peer.id] = peer
+        room.rejoins[peer.id] = peer.rejoin
         await sock.send({"t": "joined", "peer": peer.id, "rejoin": peer.rejoin})
         await sock.send({"t": "ice", "iceServers": ice_servers(self.s, slug)})
         await _quiet_send(room.host, {"t": "peer_joined", "peer": peer.id})

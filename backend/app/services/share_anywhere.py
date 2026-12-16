@@ -95,7 +95,8 @@ class RtcLink:
     closed: bool = False
     channel_gone: bool = False         # the "closed" hook ran
     setup_timer: Any = None            # drops the link if it isn't connected within LINK_SETUP_S
-    share_peer_id: str | None = None   # the ShareService Peer once the device authenticated (M11)
+    share_peer_id: str | None = None   # the ShareService Peer once the device authenticated
+    protocol: Any = None               # its ChannelProtocol (app/services/share_channel.py)
 
 
 class RoomHost:
@@ -112,6 +113,8 @@ class RoomHost:
         self.closing = False
         self.down_since: float | None = None
         self.down_emitted = False
+        self.lock_target: str | None = None       # the room-local id of the device this link belongs to
+        self.locked_peer: str | None = None       # ... once the server confirmed the lock ("locked")
         self._send_lock = asyncio.Lock()
 
     # ---- the socket ---------------------------------------------------------------------------------------
@@ -136,6 +139,9 @@ class RoomHost:
             return str(first.get("code") if isinstance(first, dict) else "bad_reply")
         self.ws = ws
         self.down_since, self.down_emitted = None, False
+        self.locked_peer = None
+        if self.lock_target is not None:  # the server may have restarted, or missed it: until it says "locked"
+            await self.send({"t": "lock", "peer": self.lock_target})
         return "hosted"
 
     async def send(self, msg: dict) -> None:
@@ -228,6 +234,13 @@ class RoomHost:
             link = self.links.get(msg["peer"])
             if link is not None and not self._connected(link):
                 await self._drop(link)
+        elif t == "locked" and msg.get("peer") == self.lock_target:
+            self.locked_peer = self.lock_target
+            log.info("share_anywhere_room_locked", session_id=self.sess.id)
+        elif t == "lock_failed":
+            # the server doesn't know that device (it restarted): the PC still lets no other device in, and
+            # locks again when the device reconnects under a new id
+            log.info("share_anywhere_lock_failed", session_id=self.sess.id)
         elif t == "error":
             code = msg.get("code")
             if code in ("expired", "host_offline", "closed"):
@@ -398,6 +411,9 @@ class AnywhereService:
         self.down_after_s = DOWN_AFTER_S
         self.ping_s = PING_S
         self.link_setup_s = LINK_SETUP_S
+        from app.services.share_channel import AUTH_TIMEOUT_S
+
+        self.auth_timeout_s = AUTH_TIMEOUT_S
         self._health: tuple[float, dict[str, Any]] | None = None
         self._health_lock = threading.Lock()      # one check at a time; other callers wait for its answer
         self._sweeper: asyncio.Task | None = None
@@ -539,7 +555,11 @@ class AnywhereService:
 
     # ---- hooks for the layers above (auth, transfers) ---------------------------------------------------------
     def channel_open(self, host: RoomHost, link: RtcLink) -> None:
+        from app.services.share_channel import ChannelProtocol
+
         log.info("share_anywhere_channel_open", session_id=host.sess.id)
+        if link.protocol is None and not link.closed:
+            link.protocol = ChannelProtocol(self, host, link)  # authentication first
         if self.on_channel_open is not None:
             self.on_channel_open(host, link)
 
@@ -547,8 +567,22 @@ class AnywhereService:
         if link.channel_gone:
             return
         link.channel_gone = True
+        if link.protocol is not None:
+            link.protocol.closed()
         if self.on_channel_closed is not None:
             self.on_channel_closed(host, link)
+
+    def authenticated(self, host: RoomHost, link: RtcLink, protocol: Any) -> None:
+        """A device passed the authentication: it keeps only this connection (an older one of the same device is
+        closed), and the room is locked to it on the connection server (one device per link)."""
+        for other in list(host.links.values()):
+            if other is not link and other.share_peer_id == link.share_peer_id:
+                if other.protocol is not None:
+                    other.protocol.replaced()  # no peer_offline: the device is right here on the new one
+                asyncio.ensure_future(host._drop(other))
+        if host.lock_target != link.room_peer or host.locked_peer != link.room_peer:
+            host.lock_target, host.locked_peer = link.room_peer, None
+            asyncio.ensure_future(host.send({"t": "lock", "peer": link.room_peer}))  # resent until "locked"
 
     def link_closed(self, host: RoomHost, link: RtcLink) -> None:
         self.channel_closed(host, link)

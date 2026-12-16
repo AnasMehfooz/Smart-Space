@@ -209,8 +209,9 @@ def test_lock_one_device_per_link_and_rejoin(env):
     h = hosted(c)
     b, j = joined(c, h)
     h.send_json({"t": "lock", "peer": j["peer"]})
-    h.send_json({"t": "ping"})
-    assert h.receive_json() == {"t": "pong"}  # the lock was handled
+    assert h.receive_json() == {"t": "locked", "peer": j["peer"]}
+    h.send_json({"t": "lock", "peer": j["peer"]})  # sent again after the PC's socket came back: same answer
+    assert h.receive_json() == {"t": "locked", "peer": j["peer"]}
     second = join(c)
     assert second.receive_json() == {"t": "error", "code": "already_used"}
     closed(second)
@@ -222,6 +223,37 @@ def test_lock_one_device_per_link_and_rejoin(env):
     assert back.receive_json() == {"t": "joined", "peer": j["peer"], "rejoin": j["rejoin"]}
     assert back.receive_json()["t"] == "ice"
     assert h.receive_json() == {"t": "peer_joined", "peer": j["peer"]}
+
+
+def test_lock_a_device_whose_socket_already_closed_and_turn_the_others_away(env):
+    """The PC authenticated the device on its peer connection after the device's signaling socket closed: the
+    room is locked to it all the same, and a second browser still waiting in the room is sent away."""
+    c, hub, *_ = env
+    h = hosted(c)
+    a, ja = joined(c, h)
+    b, jb = joined(c, h)
+    a.close()
+    assert h.receive_json() == {"t": "peer_left", "peer": ja["peer"]}
+    h.send_json({"t": "lock", "peer": ja["peer"]})
+    assert h.receive_json() == {"t": "locked", "peer": ja["peer"]}
+    assert b.receive_json() == {"t": "error", "code": "already_used"}
+    closed(b)
+    assert list(hub.rooms[SLUG].peers) == []
+    back = join(c, rejoin=ja["rejoin"])
+    assert back.receive_json()["t"] == "joined"
+
+
+def test_lock_failed(env):
+    c, hub, *_ = env
+    h = hosted(c)
+    b, j = joined(c, h)
+    h.send_json({"t": "lock", "peer": "p99"})  # an id this room never had (the server restarted meanwhile)
+    assert h.receive_json() == {"t": "lock_failed", "peer": "p99"}
+    h.send_json({"t": "lock", "peer": j["peer"]})
+    assert h.receive_json() == {"t": "locked", "peer": j["peer"]}
+    h.send_json({"t": "lock", "peer": "p99"})  # locked to another device
+    assert h.receive_json() == {"t": "lock_failed", "peer": "p99"}
+    assert hub.rooms[SLUG].locked_peer == j["peer"]
 
 
 def test_close_removes_the_room(env):
@@ -257,8 +289,7 @@ def test_a_locked_room_does_not_expire(env):
     h = hosted(c, expires_in=60)
     b, j = joined(c, h)
     h.send_json({"t": "lock"})  # the only peer
-    h.send_json({"t": "ping"})
-    h.receive_json()
+    assert h.receive_json() == {"t": "locked", "peer": j["peer"]}
     clock.t += 7200
     c.portal.call(hub.sweep)
     assert SLUG in hub.rooms
@@ -288,8 +319,7 @@ def test_a_room_back_after_the_pc_slept_keeps_its_lock_and_expiry(env):
     h = hosted(c, expires_in=600)
     b, j = joined(c, h)
     h.send_json({"t": "lock", "peer": j["peer"]})
-    h.send_json({"t": "ping"})
-    h.receive_json()
+    assert h.receive_json() == {"t": "locked", "peer": j["peer"]}
     expires = hub.rooms[SLUG].expires_at
     b.close()
     h.receive_json()  # peer_left

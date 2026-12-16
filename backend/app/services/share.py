@@ -42,6 +42,7 @@ ANYWHERE_TTL_S = 60 * 60       # an Anywhere link works for 1 hour until a devic
 IDLE_TTL_S = 30 * 60           # an open session with no activity for 30 minutes closes itself
 TOMBSTONE_S = 60 * 60          # an expired session answers 410 (not 404) for this long
 MAX_CODE_ATTEMPTS = 5          # wrong codes (or keys) per session, then the session is locked
+MAX_AUTH_FAILS = 3             # Anywhere: failed authentications per session, then the session is locked
 WRONG_CODE_DELAY_S = 1.0       # per-IP delay after each wrong code
 MAX_FILES_PER_SESSION = 500
 MAX_PEERS_PER_SESSION = 20     # devices that may sit in "waiting for the PC" at the same time
@@ -703,11 +704,18 @@ class ShareService:
         return found
 
     def add_peer(self, sess: ShareSession, label: str, ip: str | None) -> Peer:
-        """A device unlocked the link (right code or key): it now waits for Allow on this PC."""
+        """A device unlocked the link (right code or key): it now waits for Allow on this PC. Same Wi-Fi devices
+        get a cookie; Anywhere devices (authenticated inside the encrypted channel) get a resume_token instead,
+        and their connection ("direct" or "relay") is known a moment later."""
         with self._lock:
+            if not sess.is_open or sess.status == "locked":
+                raise AppError("NOT_FOUND", "Not found")
             if sess.allowed_peer() is not None or len(sess.peers) >= MAX_PEERS_PER_SESSION:
                 raise AppError("SHARE_ALREADY_USED", "This link is already used by another device")
-            peer = Peer(uuid.uuid4().hex, label, ip, cookie=secrets.token_urlsafe(32))
+            if sess.mode == "lan":
+                peer = Peer(uuid.uuid4().hex, label, ip, cookie=secrets.token_urlsafe(32))
+            else:
+                peer = Peer(uuid.uuid4().hex, label, None, resume_token=secrets.token_urlsafe(32), connection=None)
             sess.peers[peer.id] = peer
             if sess.status == "waiting":
                 sess.status = "connected"
@@ -715,6 +723,40 @@ class ShareService:
                                               "connection": peer.connection})
         log.info("share_peer_joined", session_id=sess.id, slug=sess.slug)
         return peer
+
+    def peer_by_resume_token(self, sess: ShareSession, token: str | None) -> Peer | None:
+        """Anywhere: the device that got this resume_token in this session (it reconnects: no second Allow)."""
+        if not token:
+            return None
+        found = None
+        with self._lock:
+            peers = list(sess.peers.values())
+        for p in peers:  # compare every one, in constant time
+            if p.resume_token and hmac.compare_digest(p.resume_token.encode(), token.encode()):
+                found = p
+        return found
+
+    def auth_failed(self, sess: ShareSession) -> int:
+        """Anywhere: a device failed the authentication (wrong key, or someone in the middle). The 3rd failure
+        locks the session: code_locked, and its room is closed. Returns the attempts left."""
+        with self._lock:
+            sess.failed_code_attempts += 1
+            left = MAX_AUTH_FAILS - sess.failed_code_attempts
+            lock_now = left <= 0 and sess.status in ("waiting", "connected")
+            if lock_now:
+                sess.status = "locked"
+        if lock_now:
+            self.anywhere.stop(sess)  # nobody can try again: the link is closed
+            self.emit(sess, "code_locked")
+            log.warning("share_code_locked", session_id=sess.id, slug=sess.slug)
+        return max(0, left)
+
+    def set_connection(self, sess: ShareSession, peer: Peer, connection: str) -> None:
+        """Anywhere: the device reported whether it is connected directly or through the relay."""
+        if connection not in ("direct", "relay") or peer.connection == connection:
+            return
+        peer.connection = connection
+        self.emit(sess, "peer_connection", peer_id=peer.id, connection=connection)
 
     def wrong_code(self, sess: ShareSession, ip: str | None) -> int:
         """Count a wrong code or key; the 5th locks the session. Returns the attempts left."""

@@ -87,33 +87,78 @@ class Browser:
         return first
 
     async def _read(self):
-        from aiortc import RTCPeerConnection, RTCSessionDescription
-
         try:
             async for raw in self.ws:
                 msg = json.loads(raw)
                 if msg.get("t") == "signal" and msg["data"].get("type") == "offer":
-                    self.pc = RTCPeerConnection()
-
-                    @self.pc.on("datachannel")
-                    def on_dc(ch):
-                        self.channel = ch
-
-                        @ch.on("message")
-                        def on_msg(m):
-                            self.messages.put_nowait(m)
-
-                        if ch.readyState == "open":
-                            self.opened.set()
-                        else:
-                            ch.on("open", self.opened.set)
-
-                    await self.pc.setRemoteDescription(RTCSessionDescription(**msg["data"]))
-                    await self.pc.setLocalDescription(await self.pc.createAnswer())
-                    await self.ws.send(json.dumps({"t": "signal", "data": {
-                        "type": "answer", "sdp": self.pc.localDescription.sdp}}))
+                    answer = await self.answer(msg["data"])
+                    await self.ws.send(json.dumps({"t": "signal", "data": answer}))
         except Exception:
             pass
+
+    async def answer(self, offer: dict) -> dict:
+        """Take an SDP offer (from the PC, or from someone in the middle) and return the answer."""
+        from aiortc import RTCPeerConnection, RTCSessionDescription
+
+        self.pc = RTCPeerConnection()
+
+        @self.pc.on("datachannel")
+        def on_dc(ch):
+            self.channel = ch
+
+            @ch.on("message")
+            def on_msg(m):
+                self.messages.put_nowait(m)
+
+            if ch.readyState == "open":
+                self.opened.set()
+            else:
+                ch.on("open", self.opened.set)
+
+        await self.pc.setRemoteDescription(RTCSessionDescription(**offer))
+        await self.pc.setLocalDescription(await self.pc.createAnswer())
+        return {"type": "answer", "sdp": self.pc.localDescription.sdp}
+
+    # ---- the auth handshake (section 13), as the share page does it -------------------------------------------
+    def fingerprints(self) -> tuple[str, str]:
+        """(fp_pc, fp_browser) as this browser sees them."""
+        from app.services.share_anywhere import fingerprint
+
+        return fingerprint(self.pc.remoteDescription.sdp), fingerprint(self.pc.localDescription.sdp)
+
+    def send(self, msg: dict) -> None:
+        self.channel.send(json.dumps(msg))
+
+    async def recv(self, timeout: float = 10.0):
+        m = await asyncio.wait_for(self.messages.get(), timeout)
+        return json.loads(m) if isinstance(m, str) else m
+
+    async def auth(self, key: str, label: str = "Pixel 8", resume_token: str | None = None,
+                   fps: tuple[str, str] | None = None) -> dict:
+        from app.services.share_channel import auth_mac
+
+        fp_pc, fp_browser = fps or self.fingerprints()
+        msg = {"t": "auth", "v": 1, "label": label, "mac": auth_mac(key, "browser", fp_pc, fp_browser)}
+        if resume_token:
+            msg["resume_token"] = resume_token
+        self.send(msg)
+        return await self.recv()
+
+    def pc_mac_ok(self, key: str, reply: dict) -> bool:
+        """The browser's check that it talks to the real PC (it knows the key too)."""
+        import hmac as _hmac
+
+        from app.services.share_channel import auth_mac
+
+        fp_pc, fp_browser = self.fingerprints()
+        return _hmac.compare_digest(auth_mac(key, "pc", fp_pc, fp_browser).encode(), reply.get("mac", "").encode())
+
+    async def closed(self, timeout: float = 10.0) -> None:
+        deadline = time.time() + timeout
+        while self.channel is not None and self.channel.readyState != "closed":
+            if time.time() > deadline:
+                raise AssertionError("the channel stayed open")
+            await asyncio.sleep(0.05)
 
     async def close(self):
         if self.reader:
@@ -122,3 +167,45 @@ class Browser:
             await self.pc.close()
         if self.ws:
             await self.ws.close()
+
+
+class ManInTheMiddle:
+    """A dishonest connection server: it joins the room as "the browser" and, to the real browser, plays the PC
+    with its own peer connection, relaying the data channel both ways. It has no key, so it can only pass the
+    real browser's messages on: each side then sees the attacker's DTLS fingerprint, not the other's."""
+
+    def __init__(self, signal_url: str, slug: str):
+        self.to_pc = Browser(signal_url, slug)   # the attacker's leg to the PC
+        self.pc_b = None
+        self.ch_b = None
+
+    async def connect(self, victim: Browser) -> None:
+        from aiortc import RTCPeerConnection, RTCSessionDescription
+
+        assert (await self.to_pc.join())["t"] == "joined"
+        await asyncio.wait_for(self.to_pc.opened.wait(), 20)
+        self.pc_b = RTCPeerConnection()
+        self.ch_b = self.pc_b.createDataChannel("ss", ordered=True)
+        await self.pc_b.setLocalDescription(await self.pc_b.createOffer())
+        answer = await victim.answer({"type": "offer", "sdp": self.pc_b.localDescription.sdp})
+        await self.pc_b.setRemoteDescription(RTCSessionDescription(**answer))
+        await asyncio.wait_for(victim.opened.wait(), 20)
+        a = self.to_pc.channel
+
+        @self.ch_b.on("message")
+        def to_pc(m):  # victim -> PC, untouched
+            a.send(m)
+
+        # PC -> victim: whatever arrives on the attacker's PC leg
+        async def pump():
+            while True:
+                m = await self.to_pc.messages.get()
+                if self.ch_b.readyState == "open":
+                    self.ch_b.send(m)
+
+        self.pump = asyncio.create_task(pump())
+
+    async def close(self):
+        self.pump.cancel()
+        await self.pc_b.close()
+        await self.to_pc.close()
