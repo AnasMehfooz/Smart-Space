@@ -601,6 +601,98 @@ class ShareService:
         log.info("share_offer", session_id=sess.id, files=len(clean), total_bytes=total)
         return offer
 
+    # ---- what a device's connection reads ------------------------------------------------------------------
+    def shared_files(self, sess: ShareSession) -> list[SharedFile]:
+        with self._lock:
+            return list(sess.files.values())
+
+    def offers_of(self, sess: ShareSession, peer: Peer | None) -> list[Offer]:
+        with self._lock:
+            return [o for o in sess.offers.values() if peer is not None and o.peer_id == peer.id]
+
+    def uploads_of(self, sess: ShareSession, offer_id: str) -> list[Upload]:
+        with self._lock:
+            return [u for u in sess.uploads.values() if u.offer_id == offer_id]
+
+    # ---- receive: pieces from the data channel (answers: ("have",), ("done",), ("gone",), ("error", code)) ------
+    def upload(self, sess: ShareSession, upload_id: str) -> Upload | None:
+        with self._lock:
+            return sess.uploads.get(upload_id)
+
+    def piece_arriving(self, sess: ShareSession, up: Upload) -> None:
+        """Bytes of a piece are coming in: no transfer_paused on a slow link."""
+        t = sess.transfers.get(f"recv:{up.id}")
+        if t is not None:
+            t.last_bytes_at = time.monotonic()
+
+    def write_piece(self, sess: ShareSession, peer: Peer | None, up: Upload, p: int | None, offset: int,
+                    data: bytes) -> tuple:
+        """Write one verified piece at offset (worker thread). The last one finishes the file. p None: nothing to
+        write, just finish if complete (an empty file)."""
+        with up.lock:
+            if (not sess.is_open or peer is None or peer.status != "allowed"
+                    or up.status not in ("waiting", "uploading")):
+                return ("gone",)  # declined, cancelled or ended meanwhile: nothing more is written
+            key = f"recv:{up.id}"
+            t = sess.transfers.get(key)
+            if t is None:
+                t = self.start_transfer(sess, key, peer, up.name, up.size)
+                up.transfer_id = t.id
+                up.status = "uploading"
+            if p is not None and p not in up.pieces:
+                try:
+                    with open(up.part_path, "r+b" if up.part_path.exists() else "w+b") as f:
+                        f.seek(offset)
+                        f.write(data)
+                except OSError as e:
+                    code = "disk_full" if e.errno == errno.ENOSPC else "save_failed"
+                    self._fail_locked(sess, up, t, code)
+                    log.warning("share_piece_write_failed", session_id=sess.id, error=e.__class__.__name__)
+                    return ("error", code)
+                up.pieces.add(p)
+                up.received += len(data)
+            complete = up.received == up.size  # pieces are distinct and their lengths checked
+            self.progress(sess, t, up.received, force=complete)
+            if not complete:
+                return ("have",)
+            try:
+                with open(up.part_path, "r+b" if up.part_path.exists() else "w+b") as f:
+                    f.truncate(up.size)
+                    f.flush()
+                    os.fsync(f.fileno())
+            except OSError as e:
+                self._fail_locked(sess, up, t, "save_failed")
+                log.warning("share_piece_write_failed", session_id=sess.id, error=e.__class__.__name__)
+                return ("error", "save_failed")
+            try:
+                self._finish_upload(sess, up, t)  # Received/, safe name, mtime, history, indexing
+            except AppError as e:
+                if up.status == "cancelled":
+                    return ("gone",)
+                return ("error", "disk_full" if e.code == "DISK_FULL" else "save_failed")
+            return ("done",)
+
+    def fail_upload(self, sess: ShareSession, peer: Peer | None, up: Upload, code: str) -> tuple:
+        """Fail an upload (worker thread: it waits for the upload's lock and writes history)."""
+        with up.lock:
+            if up.status not in ("waiting", "uploading"):
+                return ("gone",)
+            t = sess.transfers.get(f"recv:{up.id}")
+            if t is None:
+                t = self.start_transfer(sess, f"recv:{up.id}", peer, up.name, up.size)
+            self._fail_locked(sess, up, t, code)
+        return ("error", code)
+
+    def _fail_locked(self, sess: ShareSession, up: Upload, t: Transfer, code: str) -> None:
+        from app.services.purge import safe_unlink
+
+        up.status = "failed"
+        try:
+            safe_unlink(self.ctx, up.part_path)
+        except (OSError, PermissionError):
+            pass
+        self.finish_transfer(sess, t, "failed", error=code)
+
     def received_dir(self) -> Path:
         """<workspace root>/Received, created if needed, and really inside the root (not a link elsewhere)."""
         root = self.ctx.workspace.require_root().resolve()

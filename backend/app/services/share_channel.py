@@ -51,9 +51,43 @@ log = get_logger("share")
 
 AUTH_TIMEOUT_S = 15.0         # the browser must authenticate this soon after the channel opened
 MAX_TEXT = 16 * 1024          # every message on the channel is at most 16 KB (safe on Safari too)
+LIST_BUDGET = 14 * 1024       # a list message stays well within that
+PIECE = 1024 * 1024           # files move in 1 MiB pieces, each with its SHA-256
 MAX_LABEL = 40
 CLOSE_AFTER_FAIL_S = 0.5      # let auth_fail reach the browser before the connection closes
 SILENCE_S = 30.0              # no message from a ready device for this long: treat it as a drop
+
+
+def piece_count(size: int) -> int:
+    return (size + PIECE - 1) // PIECE
+
+
+def piece_len(size: int, p: int) -> int:
+    return min(PIECE, size - p * PIECE)
+
+
+def ranges(pieces: set[int]) -> list[list[int]]:
+    out: list[list[int]] = []
+    for p in sorted(pieces):
+        if out and p == out[-1][1] + 1:
+            out[-1][1] = p
+        else:
+            out.append([p, p])
+    return out
+
+
+def split(msg: dict, key: str, items: list[dict]) -> list[dict]:
+    """msg with items under key, in as many messages as needed to stay under the limit ("more": another follows)."""
+    out, batch, size = [], [], 0
+    for it in items:
+        n = len(json.dumps(it, separators=(",", ":"))) + 1
+        if batch and size + n > LIST_BUDGET:
+            out.append({**msg, key: batch, "more": True})
+            batch, size = [], 0
+        batch.append(it)
+        size += n
+    out.append({**msg, key: batch})
+    return out
 
 
 def auth_mac(key: str, who: str, fp_pc: str, fp_browser: str) -> str:

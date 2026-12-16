@@ -27,17 +27,13 @@ deleted, and Deny or the end of the session delete it.
 from __future__ import annotations
 
 import asyncio
-import errno
 import hashlib
-import json
-import os
 import re
-import time
 from typing import TYPE_CHECKING
 
 from app.errors import AppError
 from app.logging_setup import get_logger
-from app.services.share_channel_send import PIECE, piece_count, piece_len
+from app.services.share_channel import PIECE, piece_count, piece_len, ranges, split
 
 if TYPE_CHECKING:
     from app.services.share import Upload
@@ -49,33 +45,8 @@ MAX_OFFER_FILES = 500
 MAX_PENDING_WRITES = 8        # verified pieces waiting to be written; a page that sends faster is closed
 MAX_BAD = 3                   # a piece that arrives broken this often fails its upload
 AHEAD = 64                    # pieces may come up to this far past the first missing one
-LIST_BUDGET = 14 * 1024       # a list message stays well within the 16 KB limit
 HEX64 = re.compile(r"[0-9a-f]{64}")
 OFFER_ERRORS = {"DISK_FULL": "disk_full", "OFFER_PENDING": "offer_pending"}
-
-
-def ranges(pieces: set[int]) -> list[list[int]]:
-    out: list[list[int]] = []
-    for p in sorted(pieces):
-        if out and p == out[-1][1] + 1:
-            out[-1][1] = p
-        else:
-            out.append([p, p])
-    return out
-
-
-def split(msg: dict, key: str, items: list[dict]) -> list[dict]:
-    """msg with items under key, in as many messages as needed to stay under the limit ("more": another follows)."""
-    out, batch, size = [], [], 0
-    for it in items:
-        n = len(json.dumps(it, separators=(",", ":"))) + 1
-        if batch and size + n > LIST_BUDGET:
-            out.append({**msg, key: batch, "more": True})
-            batch, size = [], 0
-        batch.append(it)
-        size += n
-    out.append({**msg, key: batch})
-    return out
 
 
 class Receiver:
@@ -98,12 +69,10 @@ class Receiver:
     # ---- offers and answers ----------------------------------------------------------------------------------
     def _mine(self) -> list:
         peer = self.proto.peer
-        with self.share._lock:
-            return [o for o in self.sess.offers.values() if peer is not None and o.peer_id == peer.id]
+        return self.share.offers_of(self.sess, peer)
 
     def _uploads_of(self, offer_id: str) -> list["Upload"]:
-        with self.share._lock:
-            return [u for u in self.sess.uploads.values() if u.offer_id == offer_id]
+        return self.share.uploads_of(self.sess, offer_id)
 
     def announce(self, waiting: bool = False) -> None:
         """Tell the page the PC's answers it hasn't heard on this connection: accepted (with what the PC already has,
@@ -169,8 +138,7 @@ class Receiver:
         if (not isinstance(u, str) or not isinstance(p, int) or isinstance(p, bool) or not isinstance(n, int)
                 or isinstance(n, bool) or not 0 < n <= PIECE or not isinstance(sha, str) or not HEX64.fullmatch(sha)):
             return self._protocol_error()
-        with self.share._lock:
-            up = self.sess.uploads.get(u)
+        up = self.share.upload(self.sess, u)
         if up is not None and peer is not None and up.peer_id == peer.id and up.status == "done":
             # finished while the page was away (the old connection's last write): skip it, tell it so
             self.header, self.up, self.buf = msg, None, bytearray()
@@ -199,9 +167,7 @@ class Receiver:
         self.buf += data
         if len(self.buf) > h["len"]:
             return self._protocol_error()
-        t = self.sess.transfers.get(f"recv:{up.id}")
-        if t is not None:
-            t.last_bytes_at = time.monotonic()  # bytes are moving: no transfer_paused on a slow link
+        self.share.piece_arriving(self.sess, up)
         if len(self.buf) < h["len"]:
             return
         data, p = bytes(self.buf), h["p"]
@@ -242,9 +208,11 @@ class Receiver:
                 counted = kind == "write" and p is not None
                 try:
                     if kind == "fail":
-                        result = await asyncio.to_thread(self._fail, up, "transfer_failed")
+                        result = await asyncio.to_thread(self.share.fail_upload, self.sess, self.proto.peer, up,
+                                                         "transfer_failed")
                     else:
-                        result = await asyncio.to_thread(self._write, up, p, data)
+                        result = await asyncio.to_thread(self.share.write_piece, self.sess, self.proto.peer, up, p,
+                                                         (p or 0) * PIECE, data)
                 except AppError as e:
                     result = ("error", "disk_full" if e.code == "DISK_FULL" else "save_failed")
                 except asyncio.CancelledError:
@@ -252,7 +220,7 @@ class Receiver:
                 except Exception as e:  # never let one bad write stop every later one
                     log.warning("share_anywhere_write_crashed", session_id=self.sess.id, error=e.__class__.__name__)
                     try:
-                        await asyncio.to_thread(self._fail, up, "save_failed")
+                        await asyncio.to_thread(self.share.fail_upload, self.sess, self.proto.peer, up, "save_failed")
                     except Exception:
                         pass
                     result = ("error", "save_failed")
@@ -275,72 +243,6 @@ class Receiver:
             self.proto.send({"t": "error", "code": result[1], "u": up.id})
         elif kind == "gone" and p is not None:  # cancelled or failed meanwhile: the page must not wait for it
             self.proto.send({"t": "error", "code": "unknown_upload", "u": up.id})
-
-    def _write(self, up: "Upload", p: int | None, data: bytes) -> tuple:
-        """Write one verified piece (worker thread). The last one finishes the file like Part A does."""
-        share, sess, peer = self.share, self.sess, self.proto.peer
-        with up.lock:
-            if (not sess.is_open or peer is None or peer.status != "allowed"
-                    or up.status not in ("waiting", "uploading")):
-                return ("gone",)  # declined, cancelled or ended meanwhile: nothing more is written
-            key = f"recv:{up.id}"
-            t = sess.transfers.get(key)
-            if t is None:
-                t = share.start_transfer(sess, key, peer, up.name, up.size)
-                up.transfer_id = t.id
-                up.status = "uploading"
-            if p is not None and p not in up.pieces:
-                try:
-                    with open(up.part_path, "r+b" if up.part_path.exists() else "w+b") as f:
-                        f.seek(p * PIECE)
-                        f.write(data)
-                except OSError as e:
-                    self._fail_locked(up, t, "disk_full" if e.errno == errno.ENOSPC else "save_failed")
-                    log.warning("share_piece_write_failed", session_id=sess.id, error=e.__class__.__name__)
-                    return ("error", "disk_full" if e.errno == errno.ENOSPC else "save_failed")
-                up.pieces.add(p)
-                up.received += len(data)
-            complete = len(up.pieces) == piece_count(up.size)
-            share.progress(sess, t, up.received, force=complete)
-            if not complete:
-                return ("have",)
-            try:
-                with open(up.part_path, "r+b" if up.part_path.exists() else "w+b") as f:
-                    f.truncate(up.size)
-                    f.flush()
-                    os.fsync(f.fileno())
-            except OSError as e:
-                self._fail_locked(up, t, "save_failed")
-                log.warning("share_piece_write_failed", session_id=sess.id, error=e.__class__.__name__)
-                return ("error", "save_failed")
-            try:
-                share._finish_upload(sess, up, t)  # Received/, safe name, mtime, history, indexing
-            except AppError as e:
-                if up.status == "cancelled":
-                    return ("gone",)
-                return ("error", "disk_full" if e.code == "DISK_FULL" else "save_failed")
-            return ("done",)
-
-    def _fail_locked(self, up: "Upload", t, code: str) -> None:
-        from app.services.purge import safe_unlink
-
-        up.status = "failed"
-        try:
-            safe_unlink(self.share.ctx, up.part_path)
-        except (OSError, PermissionError):
-            pass
-        self.share.finish_transfer(self.sess, t, "failed", error=code)
-
-    def _fail(self, up: "Upload", code: str) -> tuple:
-        """Fail an upload (worker thread: it waits for the upload's lock and writes history)."""
-        with up.lock:
-            if up.status not in ("waiting", "uploading"):
-                return ("gone",)
-            t = self.sess.transfers.get(f"recv:{up.id}")
-            if t is None:
-                t = self.share.start_transfer(self.sess, f"recv:{up.id}", self.proto.peer, up.name, up.size)
-            self._fail_locked(up, t, code)
-        return ("error", code)
 
     def peer_changed(self) -> None:
         self.announce()

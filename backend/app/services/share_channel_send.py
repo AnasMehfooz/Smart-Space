@@ -23,13 +23,13 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from app.errors import AppError
 from app.logging_setup import get_logger
+from app.services.share_channel import MAX_TEXT, PIECE, piece_count, piece_len, split
 
 if TYPE_CHECKING:
     from app.services.share import SharedFile, Transfer
@@ -37,22 +37,11 @@ if TYPE_CHECKING:
 
 log = get_logger("share")
 
-PIECE = 1024 * 1024           # 1 MiB
-FRAME = 16 * 1024             # every message on the channel is at most 16 KB
 BUFFER_HIGH = 4 * 1024 * 1024  # pause when the channel holds more than this ...
 BUFFER_LOW = 1024 * 1024       # ... and go on when it is down to this
 MAX_RESENDS = 3               # a piece the browser reports bad this often: transfer_failed
 MAX_HAVE_RANGES = 4096
-FILES_MESSAGE_BUDGET = 14 * 1024   # a files message stays well within the 16 KB limit
 MAX_UNACKED = 4               # pieces sent and not yet acknowledged; the next one waits (keeps the flight small)
-
-
-def piece_count(size: int) -> int:
-    return (size + PIECE - 1) // PIECE
-
-
-def piece_len(size: int, p: int) -> int:
-    return min(PIECE, size - p * PIECE)
 
 
 def parse_ranges(raw: Any, pieces: int) -> set[int] | None:
@@ -111,21 +100,9 @@ class Sender:
     # ---- control messages ---------------------------------------------------------------------------------
     def files_messages(self) -> list[dict]:
         """The share's files, split so every message stays within the 16 KB limit ("more": another one follows)."""
-        with self.share._lock:
-            files = list(self.sess.files.values())
-        entries = [{"f": sf.index, "name": sf.name, "size": sf.size, "pieces": piece_count(sf.size)} for sf in files]
-        out: list[dict] = []
-        batch: list[dict] = []
-        size = 0
-        for e in entries:
-            n = len(json.dumps(e, separators=(",", ":"))) + 1
-            if batch and size + n > FILES_MESSAGE_BUDGET:
-                out.append({"t": "files", "files": batch, "more": True})
-                batch, size = [], 0
-            batch.append(e)
-            size += n
-        out.append({"t": "files", "files": batch})
-        return out
+        entries = [{"f": sf.index, "name": sf.name, "size": sf.size, "pieces": piece_count(sf.size)}
+                   for sf in self.share.shared_files(self.sess)]
+        return split({"t": "files"}, "files", entries)
 
     def on_control(self, msg: dict) -> bool:
         """Handle want/have/bad. Returns False if the message isn't one of them."""
@@ -287,7 +264,7 @@ class Sender:
                          "sha256": hashlib.sha256(data).hexdigest()})
         ch = self.proto.link.channel
         view = memoryview(data)
-        for i in range(0, len(data), FRAME):
+        for i in range(0, len(data), MAX_TEXT):
             while ch.bufferedAmount > BUFFER_HIGH:
                 self._low.clear()
                 await self._low.wait()
@@ -295,7 +272,7 @@ class Sender:
                 if self.files.get(sf.index) is out and self.proto.state == "ready":
                     self._stop_file(out)
                 return
-            ch.send(bytes(view[i:i + FRAME]))
+            ch.send(bytes(view[i:i + MAX_TEXT]))
             out.transfer.last_bytes_at = time.monotonic()  # bytes are moving: no transfer_paused on a slow link
 
     def peer_changed(self) -> None:
