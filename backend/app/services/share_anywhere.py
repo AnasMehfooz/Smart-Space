@@ -430,7 +430,7 @@ class AnywhereService:
             self.pc = PcServer(cfg)
             self.pc.on_lost = self._tunnel_lost
             self.pc.on_ready = self._tunnel_ready
-            self.pc.needed = lambda: {s.network for s in self.share.open_sessions("anywhere")}
+            self.pc.needed = lambda: {s.network for s in self.share.open_sessions()}
         self._signal_url = cfg.signal_url.rstrip("/")
         self._page_url = cfg.share_page_url.rstrip("/")
         self.hosts: dict[str, RoomHost] = {}   # by session id
@@ -473,14 +473,14 @@ class AnywhereService:
         return self.link_ready
 
     def _tunnel_ready(self) -> None:
-        for sess in self.share.open_sessions("anywhere"):
+        for sess in self.share.open_sessions():
             if sess.network != "local":
                 self.share.emit(sess, "link_ready")
 
     def _tunnel_lost(self) -> None:
         """cloudflared stopped while Anywhere shares were open: their links can't work anymore (a new tunnel has a
         new address), so they end, and the app says so. Same Wi-Fi shares don't use the tunnel."""
-        for sess in self.share.open_sessions("anywhere"):
+        for sess in self.share.open_sessions():
             if sess.network != "local":
                 self.share.end_session(sess, "expired", "anywhere_down")
 
@@ -648,7 +648,7 @@ class AnywhereService:
 
     async def _sweep_loop(self) -> None:
         """Expire and idle-close Anywhere sessions (the LAN share server's sweeper only runs with a LAN share)."""
-        while self.share.open_sessions("anywhere"):
+        while self.share.open_sessions():
             await asyncio.sleep(2.0)
             try:
                 self.share.sweep()

@@ -173,7 +173,7 @@ function useLiveShare({ direction, fileIds, network }) {
     let gone = false;
     let id = null;
     const ids = fileKey ? fileKey.split(",").map(Number) : null;
-    api("/share/sessions", { method: "POST", body: { mode: "anywhere", direction, network, hold: true, ...(ids ? { file_ids: ids } : {}) } })
+    api("/share/sessions", { method: "POST", body: { direction, network, hold: true, ...(ids ? { file_ids: ids } : {}) } })
       .then((s) => {
         id = s.id;
         if (gone) {

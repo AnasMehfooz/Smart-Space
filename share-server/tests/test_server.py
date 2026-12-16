@@ -41,8 +41,8 @@ def env(tmp_path):
     page = tmp_path / "page"
     page.mkdir()
     (page / "index.html").write_text('<link rel="stylesheet" href="/s/{{SLUG}}/share.css">'
-                                     '<script src="/s/{{SLUG}}/share.js"></script><p>{{SLUG}}</p>', encoding="utf-8")
-    (page / "share.js").write_text("console.log(1)", encoding="utf-8")
+                                     '<script src="/s/{{SLUG}}/rtc.js"></script><p>{{SLUG}}</p>', encoding="utf-8")
+    (page / "rtc.js").write_text("console.log(1)", encoding="utf-8")
     (page / "share.css").write_text("p{}", encoding="utf-8")
     s = Settings(public_host="share.example.test", turn_secret="turn-secret", page_dir=page)
     clock = Clock()
@@ -119,10 +119,10 @@ def test_health_page_static_and_headers(env):
     page = c.get("/s/zzzz9999")  # unknown slugs get the page too: slugs can't be probed
     assert page.status_code == 200 and "<p>zzzz9999</p>" in page.text and "{{SLUG}}" not in page.text
     js = page.text.split('src="')[1].split('"')[0]
-    assert js.startswith("/static/share.") and js.endswith(".js")
+    assert js.startswith("/static/rtc.") and js.endswith(".js")
     r = c.get(js)
     assert r.text == "console.log(1)" and "immutable" in r.headers["cache-control"]
-    assert c.get("/static/share.js").status_code == 404
+    assert c.get("/static/rtc.js").status_code == 404
     assert c.get("/s/BAD..slug").status_code == 404
     assert c.get("/api/v1/health").status_code == 404
 

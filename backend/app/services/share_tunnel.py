@@ -31,6 +31,7 @@ Never log the tunnel's address, cloudflared's output, keys or tokens.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import re
 import secrets
@@ -42,6 +43,8 @@ import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
+
+import uvicorn
 
 from app.errors import AppError
 from app.logging_setup import get_logger
@@ -84,11 +87,71 @@ def find_cloudflared(cfg: "Config") -> Path | None:
     return None
 
 
-def lan_host() -> str | None:
-    """This PC's address on the Wi-Fi/Ethernet (the interface with the default route), or None."""
-    from app.services.share import lan_addresses
+# Interfaces that are not the Wi-Fi/Ethernet the other device is on.
+VIRTUAL_ADAPTERS = ("vethernet", "virtualbox", "vmware", "wsl", "docker", "hyper-v", "loopback", "bluetooth")
+PRIVATE_NETS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 
-    return lan_addresses()[1]
+
+def lan_host() -> str | None:
+    """This PC's private IPv4 address on the Wi-Fi/Ethernet: the one of the interface with the default route, else
+    the first one on an interface that is up (virtual adapters skipped). None when it has no such address."""
+    import ipaddress
+
+    import psutil
+
+    nets = [ipaddress.ip_network(n) for n in PRIVATE_NETS]
+    try:
+        stats = psutil.net_if_stats()
+        all_addrs = psutil.net_if_addrs()
+    except (OSError, RuntimeError):
+        return None
+    found: list[str] = []
+    for name, addrs in all_addrs.items():
+        st = stats.get(name)
+        if any(v in name.lower() for v in VIRTUAL_ADAPTERS) or st is None or not st.isup:
+            continue
+        for a in addrs:
+            if a.family != socket.AF_INET:
+                continue
+            try:
+                ip = ipaddress.ip_address(a.address)
+            except ValueError:
+                continue
+            if any(ip in n for n in nets) and a.address not in found:
+                found.append(a.address)
+    try:  # the default-route trick: a UDP "connect" picks the outgoing interface and sends nothing
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            ip = s.getsockname()[0]
+        if ip in found:
+            return ip
+    except OSError:
+        pass
+    return found[0] if found else None
+
+
+class _Server(uvicorn.Server):
+    """A second uvicorn.Server in the backend's event loop: it leaves the process's signal handlers alone."""
+
+    def capture_signals(self):
+        return contextlib.nullcontext()
+
+
+async def _serve(app, sock: socket.socket, lifespan: str, name: str) -> tuple[_Server, asyncio.Task]:
+    """Serve app on the bound socket; waits up to 5 s for it to start, else ANYWHERE_UNAVAILABLE."""
+    server = _Server(uvicorn.Config(app, http="h11", ws_max_size=64 * 1024, ws_ping_interval=None, lifespan=lifespan,
+                                    limit_concurrency=200, timeout_keep_alive=30, log_config=None, access_log=False,
+                                    server_header=False, timeout_graceful_shutdown=1))
+    task = asyncio.create_task(server.serve(sockets=[sock]), name=name)
+    for _ in range(100):
+        if server.started or task.done():
+            break
+        await asyncio.sleep(0.05)
+    if not server.started:
+        server.should_exit = True
+        sock.close()
+        raise AppError("ANYWHERE_UNAVAILABLE", "Sharing isn't available right now", details={"reason": "server"})
+    return server, task
 
 
 def import_shareserver():
@@ -207,7 +270,6 @@ class PcServer:
 
     async def _start_server(self) -> None:
         from app.config import app_dir
-        from app.share_server import ShareServer
 
         create_app, Settings, Hub = import_shareserver()
         s = Settings(page_dir=app_dir() / "share_page", trust_cf=True, stun_urls=list(STUN_URLS),
@@ -217,31 +279,12 @@ class PcServer:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         sock.bind(("127.0.0.1", 0))  # never on the network: only cloudflared (and this backend) connect to it
-        server = ShareServer(create_app(s, Hub(s)))
-        cfg = server.config
-        cfg.http = "h11"
-        cfg.ws_max_size = 64 * 1024
-        cfg.ws_ping_interval = None
-        cfg.lifespan = "on"
-        cfg.limit_concurrency = 200
-        cfg.timeout_keep_alive = 30
-        task = asyncio.create_task(server.serve(sockets=[sock]), name="share-pc-server")
-        for _ in range(100):  # up to 5 s
-            if server.started or task.done():
-                break
-            await asyncio.sleep(0.05)
-        if not server.started:
-            server.should_exit = True
-            sock.close()
-            raise AppError("ANYWHERE_UNAVAILABLE", "Sharing isn't available right now", details={"reason": "server"})
-        self._server, self._task = server, task
+        self._server, self._task = await _serve(create_app(s, Hub(s)), sock, "on", "share-pc-server")
         self.port = int(sock.getsockname()[1])
 
     async def _start_lan(self) -> None:
         """The same app (same rooms) on this PC's Wi-Fi address, for Same Wi-Fi shares. No lifespan: the loopback
         server owns the hub's sweeper and shutdown."""
-        from app.share_server import ShareServer
-
         host = lan_host()
         if not host:
             raise AppError("ANYWHERE_UNAVAILABLE", "Sharing isn't available right now", details={"reason": "no_network"})
@@ -255,24 +298,7 @@ class PcServer:
             raise AppError("ANYWHERE_UNAVAILABLE", "Sharing isn't available right now",
                            details={"reason": "no_network"}) from e
         port = int(sock.getsockname()[1])
-        server = ShareServer(self._server.config.app)
-        cfg = server.config
-        cfg.http = "h11"
-        cfg.ws_max_size = 64 * 1024
-        cfg.ws_ping_interval = None
-        cfg.lifespan = "off"
-        cfg.limit_concurrency = 200
-        cfg.timeout_keep_alive = 30
-        task = asyncio.create_task(server.serve(sockets=[sock]), name="share-pc-lan")
-        for _ in range(100):  # up to 5 s
-            if server.started or task.done():
-                break
-            await asyncio.sleep(0.05)
-        if not server.started:
-            server.should_exit = True
-            sock.close()
-            raise AppError("ANYWHERE_UNAVAILABLE", "Sharing isn't available right now", details={"reason": "server"})
-        self._lan_server, self._lan_task = server, task
+        self._lan_server, self._lan_task = await _serve(self._server.config.app, sock, "off", "share-pc-lan")
         self.lan_host, self.lan_port = host, port
         self.settings.lan_origins = [f"{host}:{port}"]
 

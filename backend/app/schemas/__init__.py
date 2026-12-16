@@ -394,26 +394,22 @@ class PurgeIn(BaseModel):
     confirm: bool = False
 
 
-# ---- share and receive (BE-70 Same Wi-Fi; mode "anywhere" is BE-71) ------------------------------------
+# ---- share and receive --------------------------------------------------------------------------------
 class ShareAnywhereStatus(BaseModel):
     available: bool
     reason: str | None = None
 
 
 class ShareNetworkOut(BaseModel):
-    addresses: list[str]
-    preferred: str | None = None
-    port: int
     connected: bool
     pc_name: str
     anywhere: ShareAnywhereStatus
 
 
 class ShareSessionIn(BaseModel):
-    mode: Literal["lan", "anywhere"] = "lan"
     direction: Literal["send", "receive"]
     file_ids: list[int] | None = Field(default=None, max_length=500)
-    # mode "anywhere" (encrypted): "local" = only devices on the same network (no STUN), "internet" = anywhere
+    # "local" = only devices on the same network (no STUN), "internet" = anywhere
     network: Literal["local", "internet"] = "internet"
     # the share lives while the app sends POST .../keepalive (at least every 30 s), not by a fixed link time
     hold: bool = False
@@ -421,10 +417,6 @@ class ShareSessionIn(BaseModel):
 
 class ShareDecisionIn(BaseModel):
     offer_id: str | None = Field(default=None, max_length=64)
-
-
-class ShareFilesIn(BaseModel):
-    file_ids: list[int] = Field(min_length=1, max_length=500)
 
 
 class ShareFileOut(BaseModel):
@@ -437,22 +429,19 @@ class SharePeerOut(BaseModel):
     id: str
     label: str
     status: Literal["waiting_approval", "allowed", "denied"]
-    connection: Literal["lan", "direct", "relay"] | None = None
+    connection: Literal["direct", "relay"] | None = None
 
 
 class ShareSessionOut(BaseModel):
     id: str
-    mode: Literal["lan", "anywhere"]
     direction: Literal["send", "receive"]
     status: Literal["waiting", "connected", "locked", "closed", "expired"]
     url: str | None = None
-    qr_url: str | None = None
-    code: str | None = None
     expires_at: str
     files: list[ShareFileOut]
     peers: list[SharePeerOut]
     save_folder: str | None = None
-    network: Literal["local", "internet"] | None = None
+    network: Literal["local", "internet"]
     hold: bool = False
     # false while the free tunnel's new address isn't in DNS yet (event link_ready when it is): don't show the link
     link_ready: bool = True
@@ -460,7 +449,7 @@ class ShareSessionOut(BaseModel):
 
 class ShareTransferOut(BaseModel):
     id: int
-    mode: Literal["lan", "anywhere"]
+    mode: Literal["lan", "anywhere"]  # "lan": history rows from the old Same Wi-Fi share
     direction: Literal["send", "receive"]
     peer_label: str
     file_name: str

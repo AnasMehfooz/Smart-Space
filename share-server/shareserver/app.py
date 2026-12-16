@@ -22,7 +22,7 @@ from .hub import SLUG_RE, Hub, Peer, Room
 
 log = logging.getLogger("shareserver")
 
-ASSETS = {"share.js": "text/javascript; charset=utf-8", "share.css": "text/css; charset=utf-8"}
+ASSETS = {"rtc.js": "text/javascript; charset=utf-8", "share.css": "text/css; charset=utf-8"}
 
 
 class Page:
@@ -34,11 +34,7 @@ class Page:
         self.html = ""
         try:
             html = (page_dir / "index.html").read_text(encoding="utf-8")
-            assets = dict(ASSETS)
-            if (page_dir / "rtc.js").is_file():  # the encrypted (WebRTC) page script, when the page has it
-                html = html.replace("/s/{{SLUG}}/share.js", "/s/{{SLUG}}/rtc.js")
-                assets = {"rtc.js": ASSETS["share.js"], "share.css": ASSETS["share.css"]}
-            for name, ctype in assets.items():
+            for name, ctype in ASSETS.items():
                 body = (page_dir / name).read_bytes()
                 stem, ext = name.rsplit(".", 1)
                 hashed = f"{stem}.{hashlib.sha256(body).hexdigest()[:12]}.{ext}"

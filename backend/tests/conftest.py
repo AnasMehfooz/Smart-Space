@@ -46,8 +46,6 @@ def make_config(base: Path, llm_url: str | None = None, catalog: dict | None = N
     shutil.copy(app_dir() / "download_allowlist.json", res / "download_allowlist.json")
     return Config(port=0, token=TOKEN, data_dir=base / "data", llama_port=0, resource_dir=res, log_level="INFO",
                   dev=False, llm_external_url=llm_url, console_log=False,
-                  share_host="127.0.0.1", share_port=0,  # tests never listen on the network
-                  share_stop_grace_s=0,
                   # nothing listens here: tests never reach the real connection server (Anywhere is "server_down")
                   signal_url="ws://127.0.0.1:9", share_page_url="http://127.0.0.1:9")
 

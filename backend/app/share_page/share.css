@@ -101,19 +101,6 @@ p { margin: 0; }
 }
 .ok { color: var(--ok); }
 
-/* Code entry: six Fluent text boxes with the accent underline on focus */
-#code-form { display: flex; flex-direction: column; gap: 16px; }
-.digits { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; max-width: 360px; }
-.digits input {
-  width: 100%; min-width: 0; aspect-ratio: 4 / 5; min-height: 48px; padding: 0;
-  font: inherit; font-size: 1.625rem; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums;
-  color: var(--fg); background: var(--soft);
-  border: 1px solid var(--line); border-bottom: 1px solid var(--edge); border-radius: var(--ctl);
-  caret-color: var(--accent);
-}
-.digits input:hover { background: var(--layer); }
-.digits input:focus { outline: none; background: var(--layer); border-bottom: 2px solid var(--accent); }
-.digits.bad input { border-bottom: 2px solid var(--err); }
 
 /* Buttons: Fluent standard and accent */
 .btn {

@@ -15,7 +15,7 @@ MiB = 1024 * 1024
 
 
 def _receive(c, ctx):
-    r = c.post("/api/v1/share/sessions", json={"mode": "anywhere", "direction": "receive"})
+    r = c.post("/api/v1/share/sessions", json={"direction": "receive"})
     assert r.status_code == 201, r.text
     return r.json(), ctx.share.get(r.json()["id"])
 

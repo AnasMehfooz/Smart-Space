@@ -52,7 +52,7 @@ def test_auth_ok_both_ways_and_the_room_is_locked(anywhere):
     assert d["peer"]["label"] == "Pixel 8" and d["peer"]["status"] == "waiting_approval"
     assert d["peer"]["connection"] is None  # known once the page reports it
     peer = next(iter(sess.peers.values()))
-    assert peer.resume_token == reply["resume_token"] and peer.cookie is None and peer.ip is None
+    assert peer.resume_token == reply["resume_token"]
     out = c.get(f"/api/v1/share/sessions/{s['id']}").json()
     assert out["status"] == "connected" and out["peers"][0]["label"] == "Pixel 8"
 

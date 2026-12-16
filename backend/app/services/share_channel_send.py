@@ -189,7 +189,7 @@ class Sender:
             self.share.verify_shared_file(sf)
         except AppError as e:
             return self._file_error(f, key, e)
-        if len(have) == pieces and self.share._running_row(self.sess, key) is None:
+        if len(have) == pieces and self.share.running_row(self.sess, key) is None:
             self.proto.send({"t": "file_done", "f": f})  # it has it all already: no new history row
             return
         t = self.share.start_send(self.sess, peer, sf)  # a resume continues the running row
@@ -234,7 +234,7 @@ class Sender:
         code = "file_changed" if e.code == "FILE_CHANGED" else "file_not_found"
         self.files.pop(f, None)
         self.proto.send({"t": "error", "code": code, "f": f})
-        t = self.share._running_row(self.sess, key)
+        t = self.share.running_row(self.sess, key)
         if t is not None:
             self.share.finish_transfer(self.sess, t, "failed", error=code)
 

@@ -21,8 +21,7 @@ def client(tmp_path):
     page = tmp_path / "page"
     page.mkdir()
     (page / "index.html").write_text('<link rel="stylesheet" href="/s/{{SLUG}}/share.css">'
-                                     '<script src="/s/{{SLUG}}/share.js"></script>', encoding="utf-8")
-    (page / "share.js").write_text("plain()", encoding="utf-8")
+                                     '<script src="/s/{{SLUG}}/rtc.js"></script>', encoding="utf-8")
     (page / "rtc.js").write_text("rtc()", encoding="utf-8")
     (page / "share.css").write_text("p{}", encoding="utf-8")
     s = Settings(page_dir=page, trust_cf=True, stun_urls=STUN, host_token=TOKEN, room_ttl_max_s=86400)
@@ -75,12 +74,6 @@ def test_same_network_room_gets_no_ice_servers(client):
         ws.__exit__(None, None, None)
 
 
-def test_page_uses_the_encrypted_script(client):
-    c, _ = client
-    html = c.get(f"/s/{SLUG}").text
-    assert "/static/rtc." in html and "share.js" not in html
-    js = html.split('<script src="')[1].split('"')[0]
-    assert c.get(js).text == "rtc()"
 
 
 def test_csp_follows_the_tunnel_name_set_after_start(client):

@@ -53,7 +53,7 @@ def turn_on(c):
 
 
 def new(c, ids, network="internet", hold=True, direction="send"):
-    body = {"mode": "anywhere", "direction": direction, "network": network, "hold": hold}
+    body = {"direction": direction, "network": network, "hold": hold}
     if direction == "send":
         body["file_ids"] = [ids["Report.pdf"]]
     r = c.post("/api/v1/share/sessions", json=body)
@@ -64,7 +64,7 @@ def new(c, ids, network="internet", hold=True, direction="send"):
 def test_sharing_is_off_until_the_user_turns_it_on(pc_mode):
     c, ctx, ids, _ = pc_mode
     assert c.get("/api/v1/settings").json()["sharing_enabled"] is False
-    r = c.post("/api/v1/share/sessions", json={"mode": "anywhere", "direction": "receive"})
+    r = c.post("/api/v1/share/sessions", json={"direction": "receive"})
     assert r.status_code == 403 and r.json()["error"]["code"] == "SHARING_OFF"
     assert ctx.share.anywhere.pc.port is None  # nothing was started
     turn_on(c)
@@ -249,6 +249,6 @@ def test_same_wifi_needs_a_network(pc_mode, monkeypatch):
     c, ctx, ids, _ = pc_mode
     monkeypatch.setattr(share_tunnel, "lan_host", lambda: None)
     turn_on(c)
-    r = c.post("/api/v1/share/sessions", json={"mode": "anywhere", "direction": "receive", "network": "local", "hold": True})
+    r = c.post("/api/v1/share/sessions", json={"direction": "receive", "network": "local", "hold": True})
     assert r.status_code == 503, r.text
     assert r.json()["error"]["details"]["reason"] == "no_network"

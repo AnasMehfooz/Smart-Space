@@ -23,24 +23,6 @@
     <p class="muted" id="loading-text">Connecting to the PC…</p>
   </section>
 
-  <!-- 1. enter the code -->
-  <section class="screen" id="s-code" hidden>
-    <h1>Enter the code</h1>
-    <p class="muted">It is shown in Smart Space on the PC.</p>
-    <form id="code-form" autocomplete="off" novalidate>
-      <div class="digits" id="digits" role="group" aria-label="6-digit code">
-        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 1" autocomplete="one-time-code">
-        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 2">
-        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 3">
-        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 4">
-        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 5">
-        <input inputmode="numeric" pattern="[0-9]*" aria-label="Digit 6">
-      </div>
-      <p class="error" id="code-error" role="alert" hidden></p>
-      <button type="submit" class="btn primary" id="code-submit" disabled>Continue</button>
-    </form>
-  </section>
-
   <!-- 2. waiting for the PC -->
   <section class="screen" id="s-waiting" hidden>
     <div class="spinner" aria-hidden="true"></div>
@@ -91,6 +73,6 @@
 </main>
 
 <noscript><p class="noscript">This page needs JavaScript.</p></noscript>
-<script src="/s/{{SLUG}}/share.js"></script>
+<script src="/s/{{SLUG}}/rtc.js"></script>
 </body>
 </html>

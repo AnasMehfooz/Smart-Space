@@ -198,7 +198,7 @@ class ChannelProtocol:
             return self.close(CLOSE_AFTER_FAIL_S)
         if peer is None:
             try:
-                peer = self.share.add_peer(sess, clean_label(msg.get("label")), None)
+                peer = self.share.add_peer(sess, clean_label(msg.get("label")))
             except AppError as e:
                 self.send({"t": "error", "code": "already_used" if e.code == "SHARE_ALREADY_USED" else "closed"})
                 return self.close(CLOSE_AFTER_FAIL_S)

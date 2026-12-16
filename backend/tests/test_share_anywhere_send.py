@@ -23,7 +23,7 @@ MiB = 1024 * 1024
 def _share(c, ctx, files: dict[str, bytes]):
     root = ctx.workspace.root()
     ids = add_file_rows(ctx, root, files)
-    r = c.post("/api/v1/share/sessions", json={"mode": "anywhere", "direction": "send",
+    r = c.post("/api/v1/share/sessions", json={"direction": "send",
                                                 "file_ids": list(ids.values())})
     assert r.status_code == 201, r.text
     return r.json(), ctx.share.get(r.json()["id"]), ids
@@ -178,25 +178,19 @@ def test_a_file_changed_on_the_pc_stops_its_transfer(anywhere):
     assert wait_event(events, "transfer_failed")["error"] == "file_changed"
 
 
-def test_the_file_list_follows_the_share_and_bad_wants_are_refused(anywhere):
+def test_bad_wants_are_refused(anywhere):
     c, ctx, ids, events, signal = anywhere
     s, sess, _ = _share(c, ctx, {"a.bin": os.urandom(10)})
-    more = add_file_rows(ctx, ctx.workspace.root(), {"b.bin": os.urandom(20)})
 
     async def go():
         b, _ = await _connect(signal, sess)
         await _allow(c, s, sess, b)
-        r = await asyncio.to_thread(c.post, f"/api/v1/share/sessions/{s['id']}/files",
-                                    json={"file_ids": [more["b.bin"]]})
-        assert r.status_code in (200, 201), r.text
-        files = await b.recv_json("files")
-        assert [f["name"] for f in files["files"]] == ["a.bin", "b.bin"]
         b.send({"t": "want", "f": 7, "have": []})
         assert await b.recv_json("error") == {"t": "error", "code": "file_not_found", "f": 7}
         b.send({"t": "want", "f": 0, "have": [[0, 5]]})  # outside the file
         assert await b.recv_json("error") == {"t": "error", "code": "bad_request", "f": 0}
-        out = await b.download(1, 1)
-        assert out["end"]["t"] == "file_done" and len(out["pieces"][0]) == 20
+        out = await b.download(0, 1)
+        assert out["end"]["t"] == "file_done" and len(out["pieces"][0]) == 10
         await b.close()
 
     asyncio.run(go())
@@ -257,23 +251,6 @@ def test_deny_during_a_download_stops_the_bytes_at_once(anywhere):
     assert len(rows) == 1 and rows[0]["status"] == "cancelled" and rows[0]["bytes_done"] < 24 * MiB
 
 
-def test_removing_a_file_mid_download_cancels_it(anywhere):
-    c, ctx, ids, events, signal = anywhere
-    s, sess, fids = _share(c, ctx, {"big.bin": os.urandom(8 * MiB)})
-
-    async def go():
-        b, _ = await _connect(signal, sess)
-        await _allow(c, s, sess, b)
-        out = await b.download(0, 8, stop_after=1)
-        r = await asyncio.to_thread(c.delete, f"/api/v1/share/sessions/{s['id']}/files/{fids['big.bin']}")
-        assert r.status_code in (200, 204), r.text
-        rest = await b.download(0, 8, have=out["pieces"])
-        assert rest["end"] == {"t": "error", "code": "file_not_found", "f": 0}
-        await b.close()
-
-    asyncio.run(go())
-    rows = c.get("/api/v1/share/transfers").json()["items"]
-    assert len(rows) == 1 and rows[0]["status"] == "cancelled"
 
 
 def test_a_device_that_has_it_all_gets_file_done_without_a_new_row(anywhere):
