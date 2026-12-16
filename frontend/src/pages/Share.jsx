@@ -285,7 +285,6 @@ function LiveCard({ direction, fileIds, network, onClose, onRetry }) {
   const peers = s?.peers || [];
   const offers = Object.entries(share.offers);
   const label = (peerId) => peers.find((p) => p.id === peerId)?.label || t("share.device");
-  // send: Allow the device. Receive: one question, about its files (accepting lets the device in too)
   const waiting = peers.filter((p) => p.status === "waiting_approval" && (send || !offers.some(([, o]) => o.peerId === p.id)));
   const allowed = peers.filter((p) => p.status === "allowed");
 

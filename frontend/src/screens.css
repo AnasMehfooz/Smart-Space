@@ -461,7 +461,7 @@ html.quick-window body { background: var(--flyout); overflow: hidden; }
   opacity: 0.6;
   cursor: pointer;
 }
-.chip-x:hover { opacity: 1; background: var(--muted); }
+.chip-x:hover { opacity: 1; }
 .set-note {
   margin: 10px 4px 0;
   max-width: 72ch;

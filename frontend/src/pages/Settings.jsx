@@ -145,7 +145,7 @@ function FolderRow() {
 
 /** Folders inside the workspace that Smart Space leaves out (privacy): their files leave the index at once. */
 function SkippedRow() {
-  const { t, f } = useI18n();
+  const { t } = useI18n();
   const qc = useQueryClient();
   const toast = useToast();
   const ws = useQuery({ queryKey: ["workspace"], queryFn: () => api("/workspace") });
@@ -162,8 +162,8 @@ function SkippedRow() {
       const base = root.replace(/[\\/]+$/, "");
       if (!picked.toLowerCase().startsWith(`${base.toLowerCase()}\\`)) return toast.error({ message: t("settings.skipOutside", { root }) }, t("error"));
       const rel = picked.slice(base.length + 1).replace(/\\/g, "/");
-      const r = await api("/workspace/exclusions", { method: "POST", body: { pattern: `${rel}/**` } });
-      toast.ok(t("settings.skipAdded", { n: f.number(r.files_removed || 0) }));
+      await api("/workspace/exclusions", { method: "POST", body: { pattern: `${rel}/**` } });
+      toast.ok(t("settings.skipAdded"));
       refresh();
     } catch (e) {
       toast.error(e, t("error"));
