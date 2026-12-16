@@ -15,9 +15,6 @@ class EventBus:
         self._subs: dict[str, set[asyncio.Queue]] = defaultdict(set)
         self._lock = threading.Lock()
 
-    def bind_loop(self, loop: asyncio.AbstractEventLoop) -> None:
-        self._loop = loop
-
     def publish(self, topic: str, event: str, data: dict[str, Any]) -> None:
         loop = self._loop
         if loop is None or loop.is_closed():
@@ -50,11 +47,6 @@ class EventBus:
         finally:
             with self._lock:
                 self._subs[topic].discard(q)
-
-    def subscriber_count(self, topic: str) -> int:
-        with self._lock:
-            return len(self._subs.get(topic, ()))
-
 
 def sse(event: str, data: Any) -> dict:
     """Format one Server-Sent Event for sse-starlette."""

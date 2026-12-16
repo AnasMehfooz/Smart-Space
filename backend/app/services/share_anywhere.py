@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
-import socket
 import threading
 import time
 from dataclasses import dataclass, field
@@ -25,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from app.errors import AppError
 from app.logging_setup import get_logger
+from app.services.share_tunnel import has_route
 
 if TYPE_CHECKING:
     from app.services.share import ShareService, ShareSession
@@ -385,7 +385,7 @@ class RoomHost:
         except Exception:
             pass
         finally:
-            self.svc.link_closed(self, link)
+            self.svc.channel_closed(self, link)
 
     # ---- the end --------------------------------------------------------------------------------------------
     async def close(self) -> None:
@@ -451,7 +451,6 @@ class AnywhereService:
         self._closing: set[asyncio.Task] = set()   # room closes in flight (backend shutdown waits for them)
         # set by the authentication and transfer layers (M11+): what to do when a data channel opens or closes
         self.on_channel_open: Callable[[RoomHost, RtcLink], None] | None = None
-        self.on_channel_closed: Callable[[RoomHost, RtcLink], None] | None = None
 
     @property
     def signal_url(self) -> str:
@@ -491,7 +490,7 @@ class AnywhereService:
         the server): whether cloudflared is there and the PC has a network; nothing is contacted."""
         if self.pc is not None:
             out = self.pc.available()
-            if out["available"] and not self._has_route():
+            if out["available"] and not has_route():
                 out = {"available": False, "reason": "no_internet"}
             return out
         with self._health_lock:
@@ -522,20 +521,7 @@ class AnywhereService:
         t.join(HEALTH_TIMEOUT_S)
         if result.get("ok"):
             return {"available": True, "reason": None}
-        return {"available": False, "reason": "no_internet" if not self._has_route() else "server_down"}
-
-    @staticmethod
-    def _has_route() -> bool:
-        """Whether the PC has any route to the internet (a UDP "connect" sends nothing)."""
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.connect(("192.0.2.1", 9))  # TEST-NET-1: never contacted
-            return True
-        except OSError:
-            return False
-
-    def forget_status(self) -> None:
-        self._health = None
+        return {"available": False, "reason": "no_internet" if not has_route() else "server_down"}
 
     # ---- rooms ------------------------------------------------------------------------------------------------
     async def open(self, sess: "ShareSession") -> None:
@@ -555,7 +541,7 @@ class AnywhereService:
             except Exception as e:
                 log.info("share_anywhere_unreachable", session_id=sess.id, error=e.__class__.__name__)
                 self._health = (time.monotonic(), {"available": False,
-                                                    "reason": "no_internet" if not self._has_route() else "server_down"})
+                                                    "reason": "no_internet" if not has_route() else "server_down"})
                 raise AppError("ANYWHERE_UNAVAILABLE", "Anywhere isn't available right now",
                                details={"reason": self._health[1]["reason"]}) from None
             if result != "slug_taken":
@@ -672,8 +658,6 @@ class AnywhereService:
         link.channel_gone = True
         if link.protocol is not None:
             link.protocol.closed()
-        if self.on_channel_closed is not None:
-            self.on_channel_closed(host, link)
 
     def authenticated(self, host: RoomHost, link: RtcLink, protocol: Any) -> None:
         """A device passed the authentication: it keeps only this connection (an older one of the same device is
@@ -686,9 +670,6 @@ class AnywhereService:
         if host.lock_target != link.room_peer or host.locked_peer != link.room_peer:
             host.lock_target, host.locked_peer = link.room_peer, None
             asyncio.ensure_future(host.send({"t": "lock", "peer": link.room_peer}))  # resent until "locked"
-
-    def link_closed(self, host: RoomHost, link: RtcLink) -> None:
-        self.channel_closed(host, link)
 
     def link_url(self, sess: "ShareSession") -> str:
         """The link the user sends: the page on the connection server, with the key in the fragment only. Same Wi-Fi

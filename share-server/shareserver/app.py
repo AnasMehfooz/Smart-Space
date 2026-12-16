@@ -67,15 +67,10 @@ def client_ip(settings: Settings, scope_client, headers) -> str:
         if cf:
             return cf.strip()  # set by Cloudflare's edge, through cloudflared on 127.0.0.1 (a device on the Wi-Fi
                                # connects directly, so its own header is never believed)
-    if settings.trust_proxy:
-        xff = headers.get("x-forwarded-for")
-        if xff:
-            return xff.split(",")[-1].strip()  # the entry the trusted proxy (Caddy) added
     return scope_client.host if scope_client else "?"
 
 
-def create_app(settings: Settings | None = None, hub: Hub | None = None) -> FastAPI:
-    settings = settings or Settings.from_env()
+def create_app(settings: Settings, hub: Hub | None = None) -> FastAPI:
     hub = hub or Hub(settings)
     page = Page(settings.page_dir)
 

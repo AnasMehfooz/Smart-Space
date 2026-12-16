@@ -348,7 +348,7 @@ class PcServer:
         threading.Thread(target=read, name="share-tunnel-output", daemon=True).start()
         if not await asyncio.to_thread(got_url.wait, TUNNEL_URL_TIMEOUT_S) or "url" not in found_url:
             raise AppError("ANYWHERE_UNAVAILABLE", "Sharing isn't available right now",
-                           details={"reason": "no_internet" if not _has_route() else "tunnel_failed"})
+                           details={"reason": "no_internet" if not has_route() else "tunnel_failed"})
         if not await asyncio.to_thread(registered.wait, TUNNEL_URL_TIMEOUT_S) or proc.poll() is not None:
             raise AppError("ANYWHERE_UNAVAILABLE", "Sharing isn't available right now",
                            details={"reason": "tunnel_failed"})
@@ -480,7 +480,8 @@ async def _stop_server(server, task) -> None:
             server.force_exit = True
 
 
-def _has_route() -> bool:
+def has_route() -> bool:
+    """Whether the PC has any route to the internet (a UDP "connect" sends nothing)."""
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("192.0.2.1", 9))  # TEST-NET-1: never contacted

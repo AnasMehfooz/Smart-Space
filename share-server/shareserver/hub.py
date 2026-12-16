@@ -15,6 +15,7 @@ dropped phone can reconnect and resume). Everyone else gets "already_used".
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
 import re
@@ -25,11 +26,22 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from .config import Settings
-from .turn import ice_servers, slug_hash
 
 log = logging.getLogger("shareserver")
 
 SLUG_RE = re.compile(r"^[a-z0-9]{8,32}$")
+
+
+
+def slug_hash(slug: str) -> str:
+    """What logs carry instead of the slug."""
+    return hashlib.sha256(slug.encode()).hexdigest()[:12]
+
+
+def ice_servers(settings: Settings, stun: bool = True) -> list[dict]:
+    """STUN only (no relay). stun=False: the room is for the same network only (host candidates, nothing asks a
+    server outside)."""
+    return [{"urls": list(settings.stun_urls)}] if stun and settings.stun_urls else []
 
 
 class Socket(Protocol):
@@ -133,7 +145,7 @@ class Hub:
                 event("room_open", room, rooms=len(self.rooms) + 1)
             self.rooms[slug] = room
         await sock.send({"t": "hosted"})
-        await sock.send({"t": "ice", "iceServers": ice_servers(self.s, slug, stun=room.stun)})
+        await sock.send({"t": "ice", "iceServers": ice_servers(self.s, stun=room.stun)})
         for p in room.peers.values():  # browsers still connected while the PC was away (it may still have a
             await sock.send({"t": "peer_joined", "peer": p.id, "replay": True})  # live peer connection with them)
         return room
@@ -209,7 +221,7 @@ class Hub:
         room.peers[peer.id] = peer
         room.rejoins[peer.id] = peer.rejoin
         await sock.send({"t": "joined", "peer": peer.id, "rejoin": peer.rejoin})
-        await sock.send({"t": "ice", "iceServers": ice_servers(self.s, slug, stun=room.stun)})
+        await sock.send({"t": "ice", "iceServers": ice_servers(self.s, stun=room.stun)})
         await _quiet_send(room.host, {"t": "peer_joined", "peer": peer.id})
         event("peer_joined", room, peers=len(room.peers), joins=len(room.joins))
         return room, peer

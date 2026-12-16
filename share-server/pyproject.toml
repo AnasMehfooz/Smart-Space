@@ -1,7 +1,7 @@
 [project]
 name = "smartspace-share-server"
 version = "0.1.0"
-description = "Smart Space connection server: introduces the PC and the other device for Share Anywhere (rooms, signaling relay, TURN credentials, the share page). Never sees keys, codes, file names or file contents."
+description = "Smart Space connection server, run by the backend on the PC: introduces the two devices for a share (rooms, signaling relay, the share page). Never sees keys, file names or file contents."
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",

@@ -183,9 +183,6 @@ class IndexService:
                 return r
         return None
 
-    def is_scanning(self) -> bool:
-        return self._scanning
-
     def _has_pipeline_jobs(self) -> bool:
         return bool(
             self.db.scalar(

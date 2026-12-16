@@ -40,10 +40,6 @@ class InteractiveGate:
     def busy(self) -> bool:
         return not self._idle.is_set()
 
-    def wait_idle(self, timeout: float | None = None) -> bool:
-        return self._idle.wait(timeout)
-
-
 def _parse_sse_line(line: str) -> dict[str, Any] | None | str:
     line = line.strip()
     if not line.startswith("data:"):

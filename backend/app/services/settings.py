@@ -93,10 +93,6 @@ class SettingsService:
     def all(self) -> dict[str, Any]:
         return {k: self.get(k) for k in DEFAULTS}
 
-    def is_user_set(self, key: str) -> bool:
-        with self._lock:
-            return key in self._stored
-
     def update(self, patch: SettingsUpdate) -> dict[str, Any]:
         values = patch.model_dump(exclude_none=True)
         target = values.get("chunk_target_chars", self.get("chunk_target_chars"))
