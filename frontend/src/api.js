@@ -1,7 +1,9 @@
-// Client for the SMART SPACE backend. Requests go to /api/v1 on this origin and Vite proxies them to the
-// backend. In the desktop app the token comes from the shell (get_backend_info); native actions (folder
-// dialog, open, show in folder) are Tauri commands from frontend/src-tauri.
+// Client for the SMART SPACE backend. In the browser, requests go to /api/v1 on this origin and Vite proxies
+// them to the backend. In the desktop app the shell says where the backend is (get_backend_info: a random port
+// and token), so requests go straight to 127.0.0.1. Native actions (folder dialog, open, show in folder) are
+// Tauri commands from frontend/src-tauri.
 
+let BASE = "/api/v1";
 let TOKEN = "dev";
 
 export class ApiError extends Error {
@@ -13,7 +15,7 @@ export class ApiError extends Error {
   }
 }
 
-const url = (path) => `/api/v1${path}`;
+const url = (path) => `${BASE}${path}`;
 const headers = (json) => ({ Authorization: `Bearer ${TOKEN}`, ...(json ? { "Content-Type": "application/json" } : {}) });
 
 async function toError(res) {
@@ -91,11 +93,12 @@ async function invoke(cmd, args) {
   return core.invoke(cmd, args);
 }
 
-/** Take the token from the shell when running as the desktop app. */
+/** Ask the shell where the backend runs when this is the desktop app. */
 export async function initBackend() {
   if (!isDesktop()) return;
   try {
     const info = await invoke("get_backend_info");
+    if (info?.port) BASE = `http://127.0.0.1:${info.port}/api/v1`;
     if (info?.token) TOKEN = info.token;
   } catch {
     /* keep the dev token */
