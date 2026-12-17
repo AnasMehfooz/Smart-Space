@@ -438,6 +438,8 @@ function LinkBox({ url }) {
   const { t } = useI18n();
   const [qr, setQr] = useState(null);
   const [copied, setCopied] = useState(false);
+  // every share has its own code in the link (the address stays the same while the app runs)
+  const code = url?.split("/s/")[1]?.split(/[#?]/)[0];
   useEffect(() => {
     if (url) QRCode.toDataURL(url, { margin: 1, width: 360, color: { dark: "#111114", light: "#ffffff" } }).then(setQr);
   }, [url]);
@@ -458,6 +460,11 @@ function LinkBox({ url }) {
         <button className="share-url mono" onClick={copy} title={t("share.copy")}>
           {copied ? <Check size={13} /> : <Copy size={13} />} <span className="ellipsis">{url}</span>
         </button>
+        {code && (
+          <div className="share-pass">
+            <span className="muted small">{t("share.code")}</span> <span className="mono">{code}</span>
+          </div>
+        )}
       </div>
     </div>
   );

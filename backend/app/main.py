@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 
 from app.api import ROUTERS
 from app.config import API_PREFIX, VERSION, Config, load_config
-from app.errors import install_error_handlers
+from app.errors import error_response, install_error_handlers
 from app.logging_setup import get_logger
 from app.security import TokenAuthMiddleware
 
@@ -47,16 +47,24 @@ class RequestLogMiddleware:
         rid = uuid.uuid4().hex[:12]
         scope.setdefault("state", {})["request_id"] = rid
         t0 = time.perf_counter()
-        status = {"code": 500}
+        status = {"code": 500, "started": False}
 
         async def _send(message):
             if message["type"] == "http.response.start":
                 status["code"] = message["status"]
+                status["started"] = True
                 message.setdefault("headers", []).append((b"x-request-id", rid.encode()))
             await send(message)
 
         try:
             await self.app(scope, receive, _send)
+        except Exception:
+            # Answer here, inside the CORS middleware: the outer error handler's 500 has no CORS headers, so the
+            # desktop app could only say "Cannot reach the backend" for any crash.
+            if status["started"]:
+                raise
+            log.exception("unhandled_error", request_id=rid, path=scope.get("path", ""))
+            await error_response("INTERNAL_ERROR", "Unexpected error", 500, {"request_id": rid})(scope, receive, _send)
         finally:
             path = scope.get("path", "")
             if not path.endswith("/health"):
@@ -79,6 +87,7 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         ctx = await run_in_threadpool(AppContext, cfg, loop)
         app.state.ctx = ctx
         ctx.start()
+        ctx.share.anywhere.keep_warm(loop)
         log.info("backend_started", port=cfg.port, version=VERSION, data_dir=str(cfg.data_dir), dev=cfg.dev)
         if cfg.token_generated:
             print(f"[smartspace] SS_TOKEN not set; generated token for this run: {cfg.token}", file=sys.stderr)

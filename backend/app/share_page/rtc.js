@@ -27,6 +27,7 @@
   var WS_PING_MS = 20000;                 // the connection server closes sockets idle for 60 s
   var SETUP_MS = 30000;                   // joined, but no open channel after this long: try again
   var RETRY_DELAYS_S = [2, 4, 8, 16, 30];
+  var DISCONNECTED_MS = 5000;             // "disconnected" this long (e.g. the phone changed networks): reconnect
   var LIST_BUDGET = 14 * 1024;            // a control message stays well within 16 KB
   var STORE = "ss-rtc:" + SLUG;           // sessionStorage: key, rejoin and resume tokens (this tab only)
   var UPLOADS = "ss-rtc-up:" + SLUG;      // localStorage: upload id -> "name|size|lastModified" (resume after reload)
@@ -413,9 +414,14 @@
       ch.onclose = function () { if (gen === generation) dropped(gen); };
       if (ch.readyState === "open") authenticate(gen);
     };
+    var lostTimer = null;
     peer.onconnectionstatechange = function () {
       if (gen !== generation) return;
-      if (peer.connectionState === "failed") dropped(gen);
+      var st = peer.connectionState;
+      clearTimeout(lostTimer);
+      if (st === "failed") dropped(gen);
+      // A new network never brings the old path back: don't wait 30 s of silence for it.
+      else if (st === "disconnected") lostTimer = setTimeout(function () { dropped(gen); }, DISCONNECTED_MS);
     };
     peer.setRemoteDescription({ type: "offer", sdp: sdp })
       .then(function () { return peer.createAnswer(); })
@@ -545,18 +551,29 @@
     showLost();
     dropped(gen);
   }
+  var skipWait = null;
   function countdown(seconds) {
     var left = seconds;
     return new Promise(function (resolve) {
-      (function tick() {
+      var timer = null;
+      skipWait = function () { left = 0; clearTimeout(timer); tick(); };
+      function tick() {
         var n = $("lost-next");
         if (n) n.textContent = left > 0 ? "(in " + left + " s)" : "";
-        if (left <= 0) return resolve();
+        if (left <= 0) { skipWait = null; return resolve(); }
         left--;
-        setTimeout(tick, 1000);
-      })();
+        timer = setTimeout(tick, 1000);
+      }
+      tick();
     });
   }
+  // Back online (often on another network): try now instead of after the back-off, and rebuild a connection
+  // that still looks alive but runs over the network that is gone.
+  window.addEventListener("online", function () {
+    if (ended) return;
+    if (skipWait) skipWait();
+    else if (ready) dropped(generation);
+  });
   function backFromLost() {
     $("lost-title").textContent = "Connection lost";
     $("lost-hint").hidden = true;

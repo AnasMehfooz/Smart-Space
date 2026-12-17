@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import threading
 from datetime import timedelta
 from pathlib import Path
@@ -166,15 +167,26 @@ class VectorStore:
         with self._lock:
             self._tables.pop(name, None)
             if name in self._table_names():
-                self._db.drop_table(name)
+                self._drop(name)
 
     def drop_all(self) -> int:
         with self._lock:
             names = [n for n in self._table_names() if n.startswith("chunks_")]
             for n in names:
                 self._tables.pop(n, None)
-                self._db.drop_table(n)
+                self._drop(n)
             return len(names)
+
+    def _drop(self, name: str) -> None:
+        """Drop a table. On some Windows PCs lance's own delete fails ("encountered a reparse point", os error
+        4395: Rust deletes folders without following links, and that mode is refused there), which made changing
+        the folder crash. Then the table's folder is deleted here and the connection opened again."""
+        try:
+            self._db.drop_table(name)
+        except Exception as e:
+            log.warning("vector_drop_fallback", table=name, error=str(e)[:200])
+            self._db = lancedb.connect(str(self.path), read_consistency_interval=timedelta(0))  # let go of it
+            shutil.rmtree(self.path / f"{name}.lance")
 
     def size_bytes(self) -> int:
         if not self.path.exists():

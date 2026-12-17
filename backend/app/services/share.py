@@ -43,7 +43,7 @@ MAX_AUTH_FAILS = 3             # failed authentications per session, then the se
 MAX_FILES_PER_SESSION = 500
 MAX_PEERS_PER_SESSION = 20     # devices that may sit in "waiting for the PC" at the same time
 SLUG_ALPHABET = "abcdefghjkmnpqrstuvwxyz23456789"  # no 0/o, 1/l/i: the link is typed on another PC
-SLUG_LEN = 8
+SLUG_LEN = 6  # the share's code: letters and digits, always both
 RECEIVED_DIR = "Received"
 DISK_RESERVE = 1024 ** 3                 # an offer must leave 1 GB free
 MAX_FILES_PER_OFFER = 500
@@ -210,6 +210,8 @@ class ShareService:
     def _new_slug(self, length: int) -> str:
         while True:
             slug = "".join(secrets.choice(SLUG_ALPHABET) for _ in range(length))
+            if slug.isalpha() or slug.isdigit():
+                continue
             if slug not in self._by_slug:
                 return slug
 

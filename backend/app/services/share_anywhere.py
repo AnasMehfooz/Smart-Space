@@ -41,7 +41,7 @@ DOWN_AFTER_S = 60.0           # can't reach the connection server this long -> a
 MAX_LINKS_PER_SESSION = 4     # peer connections at once (the server allows 2 browser sockets per room)
 LINK_SETUP_S = 30.0           # a peer connection that isn't connected by then is dropped (the browser left)
 MAX_MESSAGE = 64 * 1024       # the connection server's message limit
-SLUG_LEN = 8
+WARM_RETRY_S = 30.0          # sharing is on but the tunnel could not start (offline): try again after this
 SLUG_TRIES = 5                # slug_taken: pick a new slug this many times
 ROOM_HOLD_S = 24 * 3600       # the room of a held share (it ends with the share, not on its own)
 
@@ -482,6 +482,38 @@ class AnywhereService:
         for sess in self.share.open_sessions():
             if sess.network != "local":
                 self.share.end_session(sess, "expired", "anywhere_down")
+        if self.pc is not None and self.pc.keep and self.loop is not None:
+            self.loop.call_soon_threadsafe(self.loop.call_later, WARM_RETRY_S, self._warm_soon)
+
+    # ---- one Anywhere address per app run ---------------------------------------------------------------------
+    def keep_warm(self, loop: asyncio.AbstractEventLoop) -> None:
+        """App start: while sharing is on, the tunnel runs from now until the app quits (or sharing is turned off),
+        so no share waits for a new address. Every share still gets its own code and its own key."""
+        if self.pc is None:
+            return
+        self.loop = loop
+        self.share.ctx.settings.on_change(
+            lambda values: "sharing_enabled" in values and loop.call_soon_threadsafe(self._apply_keep))
+        self._apply_keep()
+
+    def _apply_keep(self) -> None:
+        self.pc.keep = bool(self.share.ctx.settings.get("sharing_enabled"))
+        if self.pc.keep:
+            self._warm_soon()
+        elif self.pc.tunnel_up:
+            self.pc.stop_later()
+
+    def _warm_soon(self) -> None:
+        if self.pc is not None and self.pc.keep:
+            asyncio.get_running_loop().create_task(self._warm(), name="share-tunnel-warm")
+
+    async def _warm(self) -> None:
+        try:
+            await self.pc.ensure("internet")
+        except Exception as e:  # offline, or cloudflared missing: try again later
+            log.info("share_tunnel_warm_failed", error=e.__class__.__name__)
+            if self.pc.keep and self.loop is not None:
+                self.loop.call_later(WARM_RETRY_S, self._warm_soon)
 
     # ---- availability ---------------------------------------------------------------------------------------
     def status(self) -> dict[str, Any]:

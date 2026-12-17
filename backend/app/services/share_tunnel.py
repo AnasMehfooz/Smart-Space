@@ -180,6 +180,7 @@ class PcServer:
         self.public: str | None = None           # https://<random>.trycloudflare.com
         self.settings = None
         self.on_lost: Callable[[], None] | None = None  # the tunnel died while shares were open
+        self.keep = False  # sharing is on: the tunnel stays up between shares (one Anywhere address per app run)
         self.on_ready: Callable[[], None] | None = None  # the public address works now (links can be shown)
         self.ready = False
         self._watch: asyncio.Task | None = None
@@ -413,6 +414,8 @@ class PcServer:
                     self._lock = asyncio.Lock()
                 async with self._lock:
                     need = self.needed() if self.needed is not None else set()
+                    if self.keep:
+                        need = need | {"internet"}
                     if not need:
                         await self._stop()
                         continue

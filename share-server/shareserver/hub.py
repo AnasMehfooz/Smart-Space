@@ -29,7 +29,7 @@ from .config import Settings
 
 log = logging.getLogger("shareserver")
 
-SLUG_RE = re.compile(r"^[a-z0-9]{8,32}$")
+SLUG_RE = re.compile(r"^[a-z0-9]{6,32}$")
 
 
 

@@ -135,16 +135,25 @@ def test_a_held_share_lives_while_the_app_keeps_it(pc_mode):
     assert wait_for(lambda: "session_expired" in names(events), 5)
 
 
-def test_the_tunnel_stops_after_the_last_share(pc_mode):
+def off(c):
+    assert c.put("/api/v1/settings", json={"sharing_enabled": False}).status_code == 200
+
+
+def test_the_tunnel_runs_while_sharing_is_on_one_address_for_all_shares(pc_mode):
     c, ctx, ids, _ = pc_mode
-    turn_on(c)
-    a, b = new(c, ids), new(c, ids)
     pc = ctx.share.anywhere.pc
+    turn_on(c)
+    assert wait_for(lambda: pc.tunnel_up, 10)  # started with sharing, before any share
     proc = pc._proc
-    assert c.delete(f"/api/v1/share/sessions/{a['id']}").status_code == 204
+    a, b = new(c, ids), new(c, ids)
+    assert a["url"].split("/s/")[0] == b["url"].split("/s/")[0] == PUBLIC  # the same address ...
+    assert a["url"] != b["url"]                                              # ... each share its own code and key
+    assert pc._proc is proc
+    for s in (a, b):
+        assert c.delete(f"/api/v1/share/sessions/{s['id']}").status_code == 204
     time.sleep(0.6)
-    assert pc.running  # one share is still open
-    assert c.delete(f"/api/v1/share/sessions/{b['id']}").status_code == 204
+    assert pc.tunnel_up and pc._proc is proc  # no share open, still there for the next one
+    off(c)
     assert wait_for(lambda: proc.poll() is not None and pc.port is None, 10)
 
 
@@ -188,7 +197,7 @@ def test_a_same_wifi_link_is_the_pcs_own_address_and_ready_at_once(pc_mode):
     s = new(c, ids, network="local")
     pc = ctx.share.anywhere.pc
     assert s["link_ready"] is True
-    assert pc._proc is None and pc.public is None  # cloudflared was never started
+    assert PUBLIC not in s["url"]  # never through Cloudflare (whose tunnel runs anyway while sharing is on)
     assert pc.lan_port and pc.lan_port != pc.port
     assert s["url"].startswith(f"http://127.0.0.1:{pc.lan_port}/s/") and "#k=" in s["url"]
     sess = ctx.share.get(s["id"])
@@ -220,6 +229,7 @@ def test_each_listener_stops_when_its_last_share_ends(pc_mode):
     assert wait_for(lambda: not pc.lan_up, 10)
     assert pc.tunnel_up and pc.server_up  # the Anywhere share still has its link
     assert c.delete(f"/api/v1/share/sessions/{internet['id']}").status_code == 204
+    off(c)
     assert wait_for(lambda: proc.poll() is not None and not pc.server_up and pc.port is None, 10)
 
 
@@ -230,6 +240,7 @@ def test_the_tunnel_stops_when_only_same_wifi_shares_are_left(pc_mode):
     pc = ctx.share.anywhere.pc
     proc = pc._proc
     assert c.delete(f"/api/v1/share/sessions/{internet['id']}").status_code == 204
+    off(c)  # sharing stays on for the open Wi-Fi share's sake? No: off ends the tunnel, the listener lives on
     assert wait_for(lambda: proc.poll() is not None and not pc.tunnel_up, 10)
     assert pc.lan_up and ctx.share.get(local["id"]).is_open
 

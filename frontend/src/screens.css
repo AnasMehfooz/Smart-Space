@@ -402,9 +402,9 @@ html.quick-window body { background: var(--flyout); overflow: hidden; }
 .share-qr { width: 180px; height: 180px; border-radius: 8px; border: 1px solid var(--line); display: grid; place-items: center; overflow: hidden; background: #fff; /* stays white so phones can scan it */ }
 .share-qr img { display: block; }
 .share-how { display: grid; gap: 10px; }
-.share-code { display: flex; gap: 6px; }
-.share-code span { width: 40px; height: 50px; display: grid; place-items: center; border-radius: 4px; background: var(--soft-2); border: 1px solid var(--line); font-family: var(--display-font); font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .share-url { justify-self: start; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--control-edge); border-bottom-color: var(--control-bottom); background: var(--control); border-radius: 4px; padding: 5px 10px; cursor: pointer; color: var(--accent-text); }
+.share-pass { margin-top: 8px; display: flex; align-items: baseline; gap: 8px; }
+.share-pass .mono { font-size: 20px; letter-spacing: 0.12em; color: var(--ink); }
 .share-url:hover { background: var(--control-hover); }
 .share-files { display: flex; flex-wrap: wrap; gap: 6px; }
 .share-files .chip { cursor: default; height: 30px; padding: 0 10px 0 6px; gap: 6px; font-size: 13px; }

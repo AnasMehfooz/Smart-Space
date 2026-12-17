@@ -30,7 +30,7 @@ def test_create_send_session(svc_env):
     ctx, root, ids, _ = svc_env
     sess = ctx.share.create("send", [ids["Mietvertrag.pdf"], ids["Notes/todo.txt"]])
     assert len(sess.key) >= 22  # >= 128-bit key
-    assert re.fullmatch(f"[{share_mod.SLUG_ALPHABET}]{{8}}", sess.slug)
+    assert re.fullmatch(f"[{share_mod.SLUG_ALPHABET}]{{6}}", sess.slug)
     assert abs(sess.expires_at - (time.time() + 3600)) < 5
     assert [f.index for f in sess.files.values()] == [0, 1]
     assert sess.files[0].size == (root / "Mietvertrag.pdf").stat().st_size

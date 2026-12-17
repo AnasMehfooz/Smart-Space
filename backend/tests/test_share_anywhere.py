@@ -55,7 +55,7 @@ def test_create_hosts_a_room_and_delete_removes_it(anywhere):
     c, ctx, ids, events, signal = anywhere
     s = new(c, ids)
     sess = ctx.share.get(s["id"])
-    assert s["status"] == "waiting" and len(sess.slug) == 8
+    assert s["status"] == "waiting" and len(sess.slug) == 6
     assert s["url"] == f"https://share.example.test/s/{sess.slug}#k={sess.key}"
     left = time.time() + 3600 - sess.expires_at
     assert -5 < left < 5  # 1 hour
