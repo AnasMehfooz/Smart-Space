@@ -6,7 +6,6 @@ import { ArrowLeft, ArrowRight, Check, ChevronDown, CloudOff, Cpu, FolderOpen, H
 import { api, catalogList, isDesktop, pickFolder, shortGpu } from "../api";
 import { useI18n } from "../i18n";
 import { useDownloadEvents, useToast } from "../store";
-import OrbStage from "../components/OrbStage";
 import { Badge, ease, MiniOrb, Reveal, Segmented, Spinner, spring } from "../components/ui";
 
 const STEPS = ["welcome", "folder", "models"];
@@ -66,7 +65,9 @@ function Welcome({ onNext }) {
   ];
   return (
     <div className="ob-welcome">
-      <OrbStage files={12} height={300} />
+      <div className="ob-logo">
+        <MiniOrb size={150} />
+      </div>
       <motion.div className="eyebrow centered" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.15, duration: 0.8 }}>
         {t("ob.eyebrow")}
       </motion.div>

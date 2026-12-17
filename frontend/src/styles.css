@@ -503,39 +503,6 @@ progress {
 .hero {
   text-align: center;
 }
-.stage {
-  position: relative;
-  width: min(820px, 100%);
-  margin: 0 auto;
-}
-.stage.small { width: min(520px, 100%); }
-.stage-glow {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 46%;
-  height: 62%;
-  border-radius: 50%;
-  background: conic-gradient(var(--iri));
-  filter: blur(70px);
-  opacity: 0.16;
-  transform: translate(-50%, -55%);
-  animation: glow-spin 22s linear infinite;
-  transition: opacity 0.8s;
-  pointer-events: none;
-}
-.stage.active .stage-glow { opacity: 0.32; }
-.stage-center {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-}
-.stage-canvas {
-  position: absolute;
-  inset: 0;
-}
-.orb-standin { opacity: 0.9; }
 
 .hero-ask { position: relative; z-index: 5; }
 .askwrap {
@@ -1197,10 +1164,6 @@ mark {
 /* ---- motion keyframes ------------------------------------------------------------------------- */
 @keyframes spin { to { --a: 360deg; } }
 @keyframes spin-r { to { transform: rotate(360deg); } }
-@keyframes glow-spin {
-  from { transform: translate(-50%, -55%) rotate(0deg); }
-  to { transform: translate(-50%, -55%) rotate(360deg); }
-}
 @keyframes iri-move { to { background-position: 260% 0; } }
 @keyframes shimmer { from { background-position: 120% 0; } to { background-position: -120% 0; } }
 @keyframes shimmer-bg { from { background-position: 100% 0; } to { background-position: -100% 0; } }
@@ -1255,5 +1218,5 @@ mark {
   .btn.primary, .send { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .seg-ind, .pill-ind, .session-ind { border: 2px solid Highlight; }
   .seg-ind::after, .pill-ind::after, .session-ind::before, .bar > span { background: Highlight; forced-color-adjust: none; }
-  .mini-orb, .stage-glow { display: none; }
+  .mini-orb { display: none; }
 }

@@ -82,6 +82,9 @@
 .ob-label { position: relative; z-index: 1; }
 .ob-body { flex: 1; display: flex; justify-content: center; padding: 6px 24px 48px; }
 .ob-welcome { text-align: center; max-width: 960px; width: 100%; }
+/* the logo, large: its colours turn (the .mini-orb spin), with a soft glow in the same colours */
+.ob-logo { display: grid; place-items: center; margin: 8px 0 34px; }
+.ob-logo .mini-orb { animation-duration: 12s; box-shadow: inset 0 -12px 30px rgba(0, 0, 0, 0.18), 0 18px 60px -12px color-mix(in srgb, var(--accent) 70%, transparent); }
 .ob-welcome .lead { margin: 18px auto 28px; }
 .promises { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; max-width: 900px; margin: 0 auto 30px; text-align: left; }
 .promise { display: flex; gap: 12px; align-items: flex-start; padding: 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--layer); }
