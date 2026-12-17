@@ -810,14 +810,6 @@ mark {
 .thread { display: flex; flex-direction: column; gap: 30px; padding-bottom: 10px; }
 .welcome { text-align: center; }
 .welcome .lead { margin: 14px auto 0; }
-.welcome-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  max-width: 640px;
-  margin: 30px auto 0;
-}
-.prompt { font-size: 14px; color: var(--ink); padding: 12px 14px; height: auto; min-height: 44px; text-align: left; justify-content: flex-start; white-space: normal; }
 
 .msg-user {
   align-self: flex-end;
@@ -1252,7 +1244,6 @@ mark {
   .home,
   .page-wrap { padding-left: 16px; padding-right: 16px; }
   .ask-col { padding-left: 16px; padding-right: 16px; }
-  .welcome-grid { grid-template-columns: 1fr; }
   .setup-card { flex-direction: column; align-items: flex-start; }
   .model { flex-direction: column; align-items: stretch; }
   .field { min-width: 100%; }

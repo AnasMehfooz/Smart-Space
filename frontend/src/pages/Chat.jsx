@@ -152,7 +152,7 @@ export default function Ask({ route }) {
         <div className="ask-scroll" ref={scroller}>
           <div className="ask-col">
             {messages.length === 0 ? (
-              <Welcome onPick={send} />
+              <Welcome />
             ) : (
               <div className="thread">
                 {messages.map((m) => (m.role === "user" ? <UserMsg key={m.key} m={m} /> : <AiMsg key={m.key} m={m} />))}
@@ -166,22 +166,14 @@ export default function Ask({ route }) {
   );
 }
 
-function Welcome({ onPick }) {
+function Welcome() {
   const { t } = useI18n();
-  const items = ["ask.s1", "ask.s2", "ask.s3", "ask.s4"].map((k) => t(k));
   return (
     <div className="welcome">
       <h1 className="display sm">
         {t("ask.title1")} <span className="serif iri-text">{t("ask.title2")}</span>
       </h1>
       <p className="lead">{t("ask.sub")}</p>
-      <div className="welcome-grid">
-        {items.map((s) => (
-          <button key={s} className="card prompt" onClick={() => onPick(s)}>
-            {s}
-          </button>
-        ))}
-      </div>
     </div>
   );
 }

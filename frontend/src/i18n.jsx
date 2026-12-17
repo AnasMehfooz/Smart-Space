@@ -294,10 +294,6 @@ const en = {
   "ask.stop": "Stop",
   "ask.send": "Send",
   "ask.page": "p. {n}",
-  "ask.s1": "How much is my monthly rent?",
-  "ask.s2": "What does the insurance letter say?",
-  "ask.s3": "Find my coffee receipt",
-  "ask.s4": "Wie hoch ist die Kaution?",
 
   "offline.title": "Smart Space isn’t running",
   "offline.body": "Start the backend. This page connects by itself.",
@@ -616,10 +612,6 @@ const de = {
   "ask.stop": "Stopp",
   "ask.send": "Senden",
   "ask.page": "S. {n}",
-  "ask.s1": "Wie hoch ist meine Miete?",
-  "ask.s2": "Was steht im Versicherungsschreiben?",
-  "ask.s3": "Finde meinen Kaffee-Beleg",
-  "ask.s4": "When did my lease start?",
 
   "offline.title": "Smart Space läuft nicht",
   "offline.body": "Starte das Backend. Diese Seite verbindet sich von selbst.",
