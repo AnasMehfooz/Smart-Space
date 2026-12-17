@@ -53,6 +53,10 @@ export default function Home() {
         </motion.div>
       </header>
 
+      {ws.data?.exists === false && (
+        <div className="note amber">{t("home.missing", { path: ws.data.root_path })}</div>
+      )}
+
       {files.isLoading ? (
         <div className="center pad">
           <Spinner size={20} />

@@ -360,7 +360,7 @@ function LiveCard({ direction, fileIds, network, onClose, onRetry }) {
             <motion.div layout key={offerId} className="share-peer waiting_approval" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}>
               <Smartphone size={16} />
               <div className="min0 grow">
-                <div className="h3">{t("share.wantsSend", { who: label(o.peerId), n: o.files.length, b: f.bytes(o.total) })}</div>
+                <div className="h3">{t(o.files.length === 1 ? "share.wantsSend1" : "share.wantsSend", { who: label(o.peerId), n: o.files.length, b: f.bytes(o.total) })}</div>
                 <div className="muted tiny ellipsis">{o.files.map((x) => x.name).join(", ")}</div>
               </div>
               <div className="row gap6">

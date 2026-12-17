@@ -258,8 +258,9 @@ const AiMsg = memo(function AiMsg({ m }) {
                     if (p.t !== "cite") return <Fragment key={pi}>{p.v}</Fragment>;
                     const n = p.n;
                     const c = byN[n];
-                    // a [n] the backend did not cite (e.g. "[2]" in prose) stays plain text once the answer is done
-                    if (!c && !m.streaming) return <Fragment key={pi}>[{n}]</Fragment>;
+                    // a [n] the backend did not cite stays plain text once the answer is done; an answer that cites
+                    // nothing ("I couldn't find it. [1]") drops it
+                    if (!c && !m.streaming) return cites.length ? <Fragment key={pi}>[{n}]</Fragment> : null;
                     return (
                       <button
                         key={pi}

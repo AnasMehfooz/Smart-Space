@@ -282,6 +282,19 @@ def test_chat_refusal_has_no_citations(env):
     assert ev["files"]["results"]  # clients show these as "possibly related"
     session = c.get(f"/api/v1/chat/sessions/{sid}").json()
     assert session["messages"][1]["citations"] == []
+    assert session["messages"][1]["content"] == "I could not find it in the indexed files."  # no dangling [1]
+
+
+def test_chat_tells_the_model_the_answer_language(env):
+    # told only "the language of the question", the small model answered an English question in German
+    # after a German one (seen in the app)
+    c, _, llm = env
+    sid = c.post("/api/v1/chat/sessions", json={}).json()["id"]
+    _ask(c, sid, "Wie hoch ist die Kaution im Mietvertrag?")
+    assert "answer in German" in llm.app.state.requests[-1]["messages"][0]["content"]
+    _ask(c, sid, "How much is the deposit in the rental contract?")
+    system = [b for b in llm.app.state.requests if b["messages"][0]["role"] == "system"][-1]["messages"][0]["content"]
+    assert "answer in English" in system
 
 
 def test_chat_rewrite_drift_cannot_hide_the_right_file(env):

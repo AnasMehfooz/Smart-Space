@@ -61,6 +61,8 @@ def _page_label(c: dict[str, Any]) -> str:
     return f", page {c['page']}"
 
 
+ANSWER_LANGUAGE = {"en": "English", "de": "German"}
+
 # "I could not find it" style answers (English and German), checked on the first sentence of an answer.
 _REFUSAL = re.compile(
     r"could(?: not|n[’']t) find|can(?:not|[’']t) find|unable to find|no (?:information|files?|mention) "
@@ -306,7 +308,8 @@ class ChatService:
         return {r["file_id"]: (r["doc_type"], short_summary(r["summary"], LABEL_SUMMARY_CHARS)) for r in rows}
 
     def build_messages(self, history: list[dict[str, str]], question: str, chunks: list[dict[str, Any]],
-                       ctx_size: int, hint: str | None = None) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
+                       ctx_size: int, hint: str | None = None,
+                       lang: str | None = None) -> tuple[list[dict[str, str]], list[dict[str, Any]]]:
         """System prompt with one numbered source per file (all its passages under one number, so a file's text
         and its AI summary never look like two files), within the budget:
         ctx - 512 (answer) - system prompt - history (last 4 turns, trimmed)."""
@@ -347,6 +350,9 @@ class ChatService:
             parts.append(block)
             labelled.append({**first, "n": n})
         system = system_tpl.format(context="\n\n".join(parts))
+        # Name the language: told only "the language of the question", a small model follows the chat history.
+        if lang in ANSWER_LANGUAGE:
+            system += f"\n\nThe question is in {ANSWER_LANGUAGE[lang]}: answer in {ANSWER_LANGUAGE[lang]}."
         if hint:
             system += "\n\n" + hint
         return [{"role": "system", "content": system}, *hist, {"role": "user", "content": question}], labelled
@@ -492,7 +498,7 @@ class ChatService:
                     gate = True
                 await run_in_threadpool(self.ctx.llm.ensure_ready)
                 ctx_size = int(self.ctx.llm.ctx_size or 4096)
-                messages, labelled = self.build_messages(history, content, chunks, ctx_size)
+                messages, labelled = self.build_messages(history, content, chunks, ctx_size, lang=lang)
                 state = {"refused": False}
                 retry = bool(labelled) and self._worth_retry(cards)
                 fixer = AmountFixer([c["text"] for c in chunks])
@@ -508,7 +514,7 @@ class ChatService:
                     # naming the best source. The first attempt was held back, so the user only sees this one.
                     log.info("chat_refusal_retry")
                     messages, labelled = self.build_messages(history, content, chunks, ctx_size,
-                                                             hint=self._retry_hint(labelled[0]))
+                                                             hint=self._retry_hint(labelled[0]), lang=lang)
                     async for t in self._stream_checked(messages, stop_event, usage, state, check=False):
                         if t := fixer.feed(t):
                             answer += t
@@ -519,7 +525,9 @@ class ChatService:
                 if fixer.fixed:
                     log.info("chat_amounts_fixed", count=fixer.fixed)
                 # An answer that says it found nothing must not cite files; clients show the files event instead.
-                if not is_refusal(answer):
+                if is_refusal(answer):
+                    answer = re.sub(r"\s*\[\d+\]", "", answer)
+                else:
                     by_n = {c["n"]: c for c in labelled}
                     picked = [by_n[n] for n in parse_citations(answer) if n in by_n]
                     if not picked:  # the model sometimes names the file instead of writing [n]
