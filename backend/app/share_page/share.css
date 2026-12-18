@@ -31,6 +31,11 @@ body { min-height: 100vh; display: flex; flex-direction: column; }
 }
 .brand { font-weight: 650; letter-spacing: -0.01em; }
 .pc { color: var(--muted); font-size: 0.9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip {
+  align-self: center; margin: 12px 20px 0; padding: 4px 12px; border-radius: 999px;
+  background: #e8f5ee; color: var(--ok); font-size: 0.85rem; text-align: center;
+}
+.chip.relay { background: var(--soft); color: var(--muted); }
 
 main { flex: 1; width: 100%; max-width: 560px; margin: 0 auto; padding: 28px 20px 40px; }
 .screen { display: flex; flex-direction: column; gap: 16px; }

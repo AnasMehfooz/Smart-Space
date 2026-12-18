@@ -6,7 +6,7 @@ The page offers files, the PC user accepts (the same offer event and Accept as P
                    (a long list in several messages, each with "more":true but the last; at most 500 files)
     PC -> browser  {"t":"offered","offer":"<id>"}            the PC user is asked now
                    {"t":"error","code":"disk_full"|"offer_pending"|"bad_request"}
-    PC -> browser  {"t":"accepted","offer":"<id>","uploads":[{"u":"<id>","f":0,"pieces":49,"have":[]}]}
+    PC -> browser  {"t":"accepted","offer":"<id>","uploads":[{"u":"<id>","f":0,"size":50540000,"pieces":49,"have":[]}]}
                    or {"t":"declined","offer":"<id>"}
     browser -> PC  {"t":"piece","u":"<id>","p":12,"len":1048576,"sha256":"<hex>"}, then the bytes in binary
                    frames of up to 16 KB
@@ -122,9 +122,10 @@ class Receiver:
                 items = []
                 for i, u in enumerate(self._uploads_of(o.id)):
                     if u.status in ("waiting", "uploading"):
-                        items.append({"u": u.id, "f": i, "pieces": piece_count(u.size), "have": ranges(u.pieces)})
+                        items.append({"u": u.id, "f": i, "size": u.size, "pieces": piece_count(u.size),
+                                      "have": ranges(u.pieces)})
                     elif u.status == "done":
-                        items.append({"u": u.id, "f": i, "pieces": piece_count(u.size), "done": True})
+                        items.append({"u": u.id, "f": i, "size": u.size, "pieces": piece_count(u.size), "done": True})
                 for m in split({"t": "accepted", "offer": o.id}, "uploads", items):
                     self.proto.send(m)
                 for u in self._uploads_of(o.id):

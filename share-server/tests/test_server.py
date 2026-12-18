@@ -40,7 +40,7 @@ class Clock:
 def env(tmp_path):
     page = tmp_path / "page"
     page.mkdir()
-    (page / "index.html").write_text('<link rel="stylesheet" href="/s/{{SLUG}}/share.css">'
+    (page / "index.html").write_text('<html lang="en"><link rel="stylesheet" href="/s/{{SLUG}}/share.css">'
                                      '<script src="/s/{{SLUG}}/share.js"></script><p>{{SLUG}}</p>', encoding="utf-8")
     (page / "share.js").write_text("console.log(1)", encoding="utf-8")
     (page / "share.css").write_text("p{}", encoding="utf-8")
@@ -106,6 +106,14 @@ def closed(ws):
 
 
 # ---- HTTP ---------------------------------------------------------------------------------------------------
+def test_real_page_gets_the_anywhere_flag():
+    """The flag is put into the real share page (backend/app/share_page), so the tag it replaces must be there."""
+    from shareserver.config import _default_page_dir
+    html = (_default_page_dir() / "index.html").read_text(encoding="utf-8")
+    assert html.count('<html lang="en">') == 1
+
+
+
 def test_health_page_static_and_headers(env):
     c, *_ = env
     r = c.get("/health")
@@ -118,6 +126,7 @@ def test_health_page_static_and_headers(env):
         assert "script-src 'self'" in h["content-security-policy"]
     page = c.get("/s/zzzz9999")  # unknown slugs get the page too: slugs can't be probed
     assert page.status_code == 200 and "<p>zzzz9999</p>" in page.text and "{{SLUG}}" not in page.text
+    assert page.text.startswith('<html lang="en" data-anywhere="1">')  # the page then uses the data channel
     js = page.text.split('src="')[1].split('"')[0]
     assert js.startswith("/static/share.") and js.endswith(".js")
     r = c.get(js)

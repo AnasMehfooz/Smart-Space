@@ -14,6 +14,7 @@
   <span class="brand">Smart Space</span>
   <span class="pc" id="pc-name" hidden></span>
 </header>
+<p class="chip" id="conn-chip" hidden></p>
 
 <main id="app" aria-live="polite">
   <!-- 0. loading -->
@@ -75,9 +76,9 @@
   <!-- 5. connection lost -->
   <section class="screen" id="s-lost" hidden>
     <div class="spinner" aria-hidden="true"></div>
-    <h1>Connection lost</h1>
+    <h1 id="lost-title">Connection lost</h1>
     <p>Trying again… <span class="muted" id="lost-next"></span></p>
-    <p class="muted">Keep this page open. Make sure this device is on the same Wi-Fi as the PC.</p>
+    <p class="muted" id="lost-where">Keep this page open. Make sure this device is on the same Wi-Fi as the PC.</p>
     <p class="muted" id="lost-hint" hidden>If the PC stopped sharing, you can close this page.</p>
   </section>
 

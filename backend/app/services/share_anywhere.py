@@ -84,6 +84,23 @@ def fingerprint(sdp: str | None) -> str | None:
     return None
 
 
+def sole_fingerprint(sdp: str | None) -> str | None:
+    """Like fingerprint(), for the browser's answer: None unless its one a=fingerprint line is sha-256. aiortc accepts
+    a certificate that matches any listed line, so an extra line would let someone else's certificate through."""
+    found = {ln.strip() for ln in (sdp or "").splitlines() if ln.strip().lower().startswith("a=fingerprint:")}
+    return fingerprint(sdp) if len(found) == 1 else None
+
+
+def only_sha256(sdp: str) -> str:
+    """The offer with only its sha-256 fingerprint. aiortc lists sha-256, sha-384 and sha-512, and a browser checks
+    the DTLS certificate against just one of them (Chrome keeps the sha-512). The authentication is bound to the
+    sha-256 value, so it must be the only one the browser can check: otherwise a server in the middle could keep the
+    real sha-256 line and swap the line the browser really uses. The page refuses an offer with any other."""
+    lines = sdp.split("\r\n")
+    keep = [ln for ln in lines if not ln.lower().startswith("a=fingerprint:") or ln.lower().startswith("a=fingerprint:sha-256 ")]
+    return "\r\n".join(keep)
+
+
 @dataclass
 class RtcLink:
     """One browser's peer connection inside a room. `peer` is the connection server's room-local id."""
@@ -314,7 +331,7 @@ class RoomHost:
             log.warning("share_anywhere_offer_failed", session_id=self.sess.id, error=e.__class__.__name__)
             return
         await self.send({"t": "signal", "peer": room_peer,
-                         "data": {"type": pc.localDescription.type, "sdp": pc.localDescription.sdp}})
+                         "data": {"type": pc.localDescription.type, "sdp": only_sha256(pc.localDescription.sdp)}})
         link.setup_timer = asyncio.get_running_loop().call_later(
             self.svc.link_setup_s, lambda: asyncio.ensure_future(self._setup_timeout(link)))
         log.info("share_anywhere_offer_sent", session_id=self.sess.id, links=len(self.links))

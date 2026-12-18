@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.errors import AppError
 from app.logging_setup import get_logger
-from app.services.share_anywhere import fingerprint
+from app.services.share_anywhere import fingerprint, sole_fingerprint
 
 if TYPE_CHECKING:
     from app.services.share import Peer
@@ -178,7 +178,7 @@ class ChannelProtocol:
         sess, pc = self.sess, self.link.pc
         mac = msg.get("mac")
         fp_pc = fingerprint(pc.localDescription.sdp if pc.localDescription else None)
-        fp_browser = fingerprint(pc.remoteDescription.sdp if pc.remoteDescription else None)
+        fp_browser = sole_fingerprint(pc.remoteDescription.sdp if pc.remoteDescription else None)
         if msg.get("t") != "auth" or msg.get("v") != 1 or not isinstance(mac, str) or not fp_pc or not fp_browser:
             return self._fail()
         expected = auth_mac(sess.key, "browser", fp_pc, fp_browser)
