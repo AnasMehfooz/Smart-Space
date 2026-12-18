@@ -200,6 +200,20 @@ def test_fingerprint_parsing():
     assert anywhere_mod.fingerprint(None) is None
 
 
+def test_offer_and_answer_carry_one_fingerprint():
+    """A browser checks the certificate against one of the offer's lines (Chrome: the sha-512 one) and aiortc against
+    any of the answer's, while the authentication is bound to the sha-256 value. So the PC sends only the sha-256
+    line and refuses an answer with any other."""
+    sdp = ("v=0\r\na=fingerprint:sha-256 AA:BB\r\na=fingerprint:sha-384 CC\r\n"
+           "a=fingerprint:sha-512 DD\r\na=setup:actpass\r\n")
+    assert anywhere_mod.only_sha256(sdp) == "v=0\r\na=fingerprint:sha-256 AA:BB\r\na=setup:actpass\r\n"
+    assert anywhere_mod.sole_fingerprint(anywhere_mod.only_sha256(sdp)) == "AA:BB"
+    assert anywhere_mod.sole_fingerprint(sdp) is None
+    two = "a=fingerprint:sha-256 AA:BB\r\na=fingerprint:sha-256 EE:FF\r\n"
+    assert anywhere_mod.sole_fingerprint(two) is None
+    assert anywhere_mod.sole_fingerprint("a=fingerprint:sha-1 AA\r\n") is None
+
+
 def test_ice_config_skips_bad_entries():
     cfg = anywhere_mod.ice_config([{"urls": ["stun:h:3478"]}, {"urls": "turn:h:3478", "username": "u", "credential": "c"},
                                    {"urls": ["http://evil"]}, "x", {"urls": 5}])

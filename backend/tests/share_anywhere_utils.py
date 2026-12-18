@@ -117,7 +117,9 @@ class Browser:
 
         await self.pc.setRemoteDescription(RTCSessionDescription(**offer))
         await self.pc.setLocalDescription(await self.pc.createAnswer())
-        return {"type": "answer", "sdp": self.pc.localDescription.sdp}
+        from app.services.share_anywhere import only_sha256
+
+        return {"type": "answer", "sdp": only_sha256(self.pc.localDescription.sdp)}  # as a browser sends it
 
     # ---- the auth handshake (section 13), as the share page does it -------------------------------------------
     def fingerprints(self) -> tuple[str, str]:

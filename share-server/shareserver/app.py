@@ -39,6 +39,8 @@ class Page:
                 hashed = f"{stem}.{hashlib.sha256(body).hexdigest()[:12]}.{ext}"
                 self.static[hashed] = (body, ctype)
                 html = html.replace(f"/s/{{{{SLUG}}}}/{name}", f"/static/{hashed}")
+            # the same page as Same Wi-Fi; data-anywhere makes it use the WebRTC transport (RtcTransport)
+            html = html.replace("<html lang=\"en\">", "<html lang=\"en\" data-anywhere=\"1\">", 1)
             self.html, self.ok = html, True
         except OSError:
             log.warning("page_missing")
@@ -57,7 +59,10 @@ class WsSocket:
 
     async def close(self, code: int = 1000) -> None:
         if self.ws.application_state == WebSocketState.CONNECTED:
-            await self.ws.close(code)
+            try:
+                await self.ws.close(code)
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                pass  # the other side was already gone
 
 
 def client_ip(settings: Settings, scope_client, headers) -> str:
