@@ -19,10 +19,8 @@ def _default_threads() -> int:
 
 DEFAULTS: dict[str, Any] = {
     "language": "en",
-    "quick_search_shortcut": "Alt+Space",
     "max_file_size_mb": 100,
     "max_pdf_pages": 500,
-    "index_on_battery": False,
     "index_cpu_threads": _default_threads(),
     "summaries_enabled": True,  # Tier 0 overrides this to False unless the user set it
     "llm_idle_unload_min": 10,
@@ -31,7 +29,9 @@ DEFAULTS: dict[str, Any] = {
     "chunk_overlap_chars": 240,
     "search_top_k": 10,
     "rag_top_k": 6,
-    "autostart": False,
+    # GDPR: sharing goes through a Cloudflare tunnel, which sees the other device's IP address (never files, names
+    # or keys). Off until the user turned it on after reading that.
+    "sharing_enabled": False,
 }
 
 
@@ -41,10 +41,8 @@ class SettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     language: Literal["en", "de"] | None = None
-    quick_search_shortcut: Annotated[str, Field(min_length=1, max_length=64)] | None = None
     max_file_size_mb: Annotated[StrictInt, Field(ge=1, le=4096)] | None = None
     max_pdf_pages: Annotated[StrictInt, Field(ge=1, le=10000)] | None = None
-    index_on_battery: StrictBool | None = None
     index_cpu_threads: Annotated[StrictInt, Field(ge=1, le=64)] | None = None
     summaries_enabled: StrictBool | None = None
     llm_idle_unload_min: Annotated[StrictInt, Field(ge=0, le=1440)] | None = None
@@ -53,7 +51,7 @@ class SettingsUpdate(BaseModel):
     chunk_overlap_chars: Annotated[StrictInt, Field(ge=0, le=2000)] | None = None
     search_top_k: Annotated[StrictInt, Field(ge=1, le=100)] | None = None
     rag_top_k: Annotated[StrictInt, Field(ge=1, le=20)] | None = None
-    autostart: StrictBool | None = None
+    sharing_enabled: StrictBool | None = None
 
     @model_validator(mode="after")
     def _overlap_smaller_than_target(self):
@@ -94,10 +92,6 @@ class SettingsService:
 
     def all(self) -> dict[str, Any]:
         return {k: self.get(k) for k in DEFAULTS}
-
-    def is_user_set(self, key: str) -> bool:
-        with self._lock:
-            return key in self._stored
 
     def update(self, patch: SettingsUpdate) -> dict[str, Any]:
         values = patch.model_dump(exclude_none=True)

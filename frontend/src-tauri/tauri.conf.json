@@ -14,12 +14,13 @@
       {
         "label": "main",
         "title": "Smart Space",
-        "width": 1200,
-        "height": 800,
+        "width": 1280,
+        "height": 840,
         "minWidth": 900,
         "minHeight": 600,
-        "backgroundColor": "#15171b",
-        "visible": false
+        "backgroundColor": "#202020",
+        "visible": false,
+        "center": true
       }
     ],
     "security": {

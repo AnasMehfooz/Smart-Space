@@ -255,3 +255,31 @@ def test_local_model_roots_respect_opt_out(tmp_path, monkeypatch):
     monkeypatch.setenv("SS_LOCAL_MODEL_SEARCH", "1")
     assert extra not in default_roots(extra)  # our own models folder is never searched
 
+
+
+def test_vector_drop_falls_back_when_lance_refuses(tmp_path):
+    # On the user's PC lance's own delete failed ("encountered a reparse point", os error 4395) and changing the
+    # folder crashed; the table's folder is deleted directly instead, and the store keeps working.
+    import numpy as np
+
+    from app.services.vectorstore import VectorStore
+
+    vs = VectorStore(tmp_path / "vectors")
+    vs.add("m", 4, [1, 2], [1, 1], np.ones((2, 4), dtype="float32"))
+
+    class Refuses:
+        def __init__(self, db):
+            self.db = db
+
+        def __getattr__(self, name):
+            return getattr(self.db, name)
+
+        def drop_table(self, name, *a, **k):
+            raise RuntimeError("lance error: LanceError(IO): The object manager encountered a reparse point "
+                               "while retrieving an object. (os error 4395)")
+
+    vs._db = Refuses(vs._db)
+    assert vs.drop_all() == 1
+    assert not (tmp_path / "vectors" / "chunks_m.lance").exists()
+    vs.add("m", 4, [3], [2], np.ones((1, 4), dtype="float32"))
+    assert vs.count("m") == 1

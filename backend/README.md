@@ -19,17 +19,14 @@ Then, with the server running (PowerShell `curl.exe`, or Swagger at http://127.0
 H="Authorization: Bearer dev"; B=http://127.0.0.1:8765/api/v1
 curl -s $B/health                                                  # no auth
 curl -s -H "$H" $B/system/hardware                                 # tier 0..4
-curl -s -H "$H" $B/models/recommendations
+curl -s -H "$H" $B/models/catalog                                  # recommended model per role
 curl -s -X POST -H "$H" $B/models/emb-mini/download                # 252 MB, auto-activates
 curl -s -X POST -H "$H" $B/models/llm-3b/download                  # 2.1 GB, auto-activates
-curl -s -X PUT -H "$H" -H "Content-Type: application/json" -d '{"root_path":"C:/path/to/demo_workspace"}' $B/workspace
+curl -s -X PUT -H "$H" -H "Content-Type: application/json" -d '{"root_path":"C:/Users/you/Documents"}' $B/workspace
 curl -s -X POST -H "$H" $B/index/start
 curl -s -H "$H" $B/index/status
 curl -s -X POST -H "$H" -H "Content-Type: application/json" -d '{"query":"rental contract"}' $B/search
 ```
-
-A demo folder with German/English documents, images with text and a scanned PDF:
-`powershell -ExecutionPolicy Bypass -File ..\scripts\make_demo_workspace.ps1` (writes `demo_workspace/`).
 
 The frontend teammate's guide (flows, SSE events, examples) is [../docs/API.md](../docs/API.md);
 the contract is [../docs/openapi.json](../docs/openapi.json) (regenerate with `uv run python export_openapi.py`).
@@ -41,7 +38,7 @@ the contract is [../docs/openapi.json](../docs/openapi.json) (regenerate with `u
 | Token auth (Bearer, `?token=` for `/events`), 127.0.0.1 only, CORS for Tauri + `localhost:5173` | done |
 | SQLite schema + FTS5 (`unicode61 remove_diacritics 2`), WAL, one writer, versioned migrations | done |
 | Hardware profiler (CPU/AVX2, RAM, NVIDIA via NVML, AMD/Intel via WMI + registry, disk, battery) and tiers 0-4 | done |
-| Model catalog (data-only JSON, pinned HF commits, SHA-256), recommendations + warnings | done |
+| Model catalog (data-only JSON, pinned HF commits, SHA-256), recommended model per role | done |
 | Download manager: queue, Range resume, 500 ms progress SSE, SHA-256, atomic move, host allowlist per redirect hop, cancel | done |
 | llama-server runner: lazy start, CUDA > Vulkan > CPU, `-ngl` formula, best-GPU device pick, half-layers then CPU fallback, idle unload, Windows Job Object | done |
 | Scanner (iterative, exclusions, hidden, symlink/junction safe), change detection (size/mtime then xxh3_128), move detection | done |
@@ -53,8 +50,8 @@ the contract is [../docs/openapi.json](../docs/openapi.json) (regenerate with `u
 | Hybrid search: vector + BM25, RRF (k = 60), filename bonus 0.02, filters, `<mark>` snippets, quick mode | done |
 | Summaries + doc type + tags (JSON-schema mode, map-reduce for long files), summary chunk embedded | done |
 | Chat (RAG): query rewrite, budgeted prompt, `[n]` citations, SSE `meta/files/token/sources/done/error`, stop, search-only fallback | done |
-| Privacy: overview, purge (index/file/chats/models/everything, `confirm`), audit log, export | done |
-| Settings (typed validation), exclusions, file tree/list/detail/chunks/preview/tags/reindex/remove | done |
+| Privacy: overview, purge (index/file/chats/shares/models/everything, `confirm`), export | done |
+| Settings (typed validation), exclusions, file list/detail/chunks/preview/reindex/remove | done |
 | Logging: structlog JSON, rotating 5 x 5 MB, no contents or queries | done |
 | PyInstaller one-folder spec + build script | see [Packaging](#packaging) |
 
@@ -120,7 +117,7 @@ as `local_copy`, and `POST /models/{id}/download` then installs it without using
 
 ```powershell
 uv run --python 3.11 pytest -q                       # ~3 min, offline (hash embedder + stub LLM server)
-uv run --python 3.11 python -m tests.search_eval     # recall@3/@10 against a running backend that indexed demo_workspace
+uv run --python 3.11 python -m tests.search_eval     # recall@3/@10 against a running backend that indexed tests/fixtures
 ```
 
 `test_units.py` (RRF, FTS escaping, snippets, tiers, `-ngl`, paths, junction escape, exclusion globs), `test_chunker.py`,

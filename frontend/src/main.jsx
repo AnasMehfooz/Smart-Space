@@ -1,17 +1,36 @@
-import React from "react";
-import ReactDOM from "react-dom/client";
-import App from "./app/App";
-import QuickApp from "./app/QuickApp";
-import { windowLabel } from "./lib/tauri";
-import "./index.css";
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import "./styles.css";
+import "./screens.css";
+import App from "./App";
+import ErrorBoundary from "./components/ErrorBoundary";
+import Quick from "./pages/Quick";
+import { initBackend, isQuickWindow } from "./api";
+import { I18nProvider } from "./i18n";
+import { followSystemTheme } from "./theme";
+import { ToastProvider } from "./store";
 
-// One bundle, two windows: the main app and the quick-search widget (Alt+Space).
-const quick = windowLabel() === "quick";
-if (quick) document.documentElement.classList.add("is-quick");
-const Root = quick ? QuickApp : App;
+const qc = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 5000 } } });
 
-ReactDOM.createRoot(document.getElementById("root")).render(
-  <React.StrictMode>
-    <Root />
-  </React.StrictMode>,
-);
+// The shell's Alt+Space window loads /quick: the quick search instead of the whole app.
+const quick = isQuickWindow();
+if (quick) document.documentElement.classList.add("quick-window");
+
+// Light/dark and the accent colour follow Windows (Settings > Personalization > Colors).
+followSystemTheme();
+
+// In the desktop app, take the backend token from the shell before the first request.
+initBackend().finally(() => {
+  createRoot(document.getElementById("root")).render(
+    <StrictMode>
+      <QueryClientProvider client={qc}>
+        <I18nProvider>
+          <ToastProvider>
+            <ErrorBoundary>{quick ? <Quick /> : <App />}</ErrorBoundary>
+          </ToastProvider>
+        </I18nProvider>
+      </QueryClientProvider>
+    </StrictMode>,
+  );
+});

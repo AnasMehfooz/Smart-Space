@@ -6,14 +6,9 @@ from fastapi import APIRouter, Depends, Query, Response
 from starlette.concurrency import run_in_threadpool
 
 from app.api.deps import Paging, get_ctx
-from app.schemas import AcceptedOut, ChunkOut, FileDetailOut, FileListItem, Page, TagsIn, TreeNode
+from app.schemas import AcceptedOut, ChunkOut, FileDetailOut, FileListItem, Page
 
 router = APIRouter(prefix="/files", tags=["files"])
-
-
-@router.get("/tree", response_model=list[TreeNode], summary="Lazy folder listing (direct children of `parent`)")
-def tree(parent: str | None = Query(None, description="Relative folder; empty = root"), ctx=Depends(get_ctx)):
-    return ctx.files.tree(parent)
 
 
 @router.get("", response_model=Page[FileListItem], summary="Flat, filtered, paginated file list")
@@ -57,11 +52,6 @@ def reindex(file_id: int, ctx=Depends(get_ctx)):
     ctx.files.require(file_id)
     ctx.indexer.reindex_file(file_id)
     return {"accepted": True}
-
-
-@router.put("/{file_id}/tags", response_model=FileDetailOut, summary="Replace the user tags of a file")
-def put_tags(file_id: int, body: TagsIn, ctx=Depends(get_ctx)):
-    return ctx.files.set_user_tags(file_id, body.tags)
 
 
 @router.delete("/{file_id}/index", response_model=FileDetailOut,

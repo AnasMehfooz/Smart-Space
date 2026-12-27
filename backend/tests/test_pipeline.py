@@ -163,27 +163,16 @@ def test_search_filters_and_quick_mode(env):
     assert "<mark>" in full["snippet"]["text"]
 
 
-def test_tree_detail_chunks_preview(env):
+def test_detail_chunks_preview(env):
     c, _, _ = env
-    root = {n["name"]: n for n in c.get("/api/v1/files/tree").json()}
-    assert root["Housing"]["type"] == "dir" and root["Housing"]["child_count"] == 1
-    leaf = c.get("/api/v1/files/tree", params={"parent": "Housing"}).json()[0]
-    d = c.get(f"/api/v1/files/{leaf['file_id']}").json()
+    leaf = next(f for f in c.get("/api/v1/files").json()["items"] if f["rel_path"].startswith("Housing/"))
+    d = c.get(f"/api/v1/files/{leaf['id']}").json()
     assert d["language"] == "de" and d["summary"]["doc_type"] == "contract" and d["chunk_count"] >= 1
-    chunks = c.get(f"/api/v1/files/{leaf['file_id']}/chunks").json()
+    chunks = c.get(f"/api/v1/files/{leaf['id']}/chunks").json()
     assert chunks["total"] >= 2 and any(ch["source"] == "summary" for ch in chunks["items"])
     img = next(f for f in c.get("/api/v1/files?kind=image").json()["items"])
     r = c.get(f"/api/v1/files/{img['id']}/preview")
     assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.content[:2] == b"\xff\xd8"
-
-
-def test_user_tags(env):
-    c, _, _ = env
-    fid = c.get("/api/v1/files?q_name=Steuer").json()["items"][0]["id"]
-    d = c.put(f"/api/v1/files/{fid}/tags", json={"tags": ["Steuern", "2023", "steuern"]}).json()
-    user = sorted(t["name"] for t in d["tags"] if t["source"] == "user")
-    assert user == ["2023", "steuern"]
-    assert _paths(c, "Euro", filters={"tags": ["2023"]}) == ["Finance/Steuererklaerung_2023.pdf"]
 
 
 def test_chat_rag_with_citations_and_rewrite(env):
@@ -293,6 +282,19 @@ def test_chat_refusal_has_no_citations(env):
     assert ev["files"]["results"]  # clients show these as "possibly related"
     session = c.get(f"/api/v1/chat/sessions/{sid}").json()
     assert session["messages"][1]["citations"] == []
+    assert session["messages"][1]["content"] == "I could not find it in the indexed files."  # no dangling [1]
+
+
+def test_chat_tells_the_model_the_answer_language(env):
+    # told only "the language of the question", the small model answered an English question in German
+    # after a German one (seen in the app)
+    c, _, llm = env
+    sid = c.post("/api/v1/chat/sessions", json={}).json()["id"]
+    _ask(c, sid, "Wie hoch ist die Kaution im Mietvertrag?")
+    assert "answer in German" in llm.app.state.requests[-1]["messages"][0]["content"]
+    _ask(c, sid, "How much is the deposit in the rental contract?")
+    system = [b for b in llm.app.state.requests if b["messages"][0]["role"] == "system"][-1]["messages"][0]["content"]
+    assert "answer in English" in system
 
 
 def test_chat_rewrite_drift_cannot_hide_the_right_file(env):

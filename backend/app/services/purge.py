@@ -80,11 +80,6 @@ class PurgeService:
             "last_purge_at": db.scalar("SELECT MAX(performed_at) FROM purge_log"),
         }
 
-    def audit(self, limit: int, offset: int) -> dict[str, Any]:
-        rows = self.db.query("SELECT * FROM purge_log ORDER BY id DESC LIMIT ? OFFSET ?", (limit, offset))
-        total = self.db.scalar("SELECT COUNT(*) FROM purge_log") or 0
-        return {"items": [dict(r) for r in rows], "total": total, "limit": limit, "offset": offset}
-
     def export(self) -> dict[str, Any]:
         """Summaries, tags and doc types (never file content), for transparency/portability."""
         tags: dict[int, list[dict[str, str]]] = {}

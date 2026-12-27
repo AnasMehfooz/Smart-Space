@@ -17,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
-import socket
 import threading
 import time
 from dataclasses import dataclass, field
@@ -25,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from app.errors import AppError
 from app.logging_setup import get_logger
+from app.services.share_tunnel import has_route
 
 if TYPE_CHECKING:
     from app.services.share import ShareService, ShareSession
@@ -41,8 +41,9 @@ DOWN_AFTER_S = 60.0           # can't reach the connection server this long -> a
 MAX_LINKS_PER_SESSION = 4     # peer connections at once (the server allows 2 browser sockets per room)
 LINK_SETUP_S = 30.0           # a peer connection that isn't connected by then is dropped (the browser left)
 MAX_MESSAGE = 64 * 1024       # the connection server's message limit
-SLUG_LEN = 8
+WARM_RETRY_S = 30.0          # sharing is on but the tunnel could not start (offline): try again after this
 SLUG_TRIES = 5                # slug_taken: pick a new slug this many times
+ROOM_HOLD_S = 24 * 3600       # the room of a held share (it ends with the share, not on its own)
 
 
 def http_base(signal_url: str) -> str:
@@ -76,29 +77,19 @@ def ice_config(servers: list[dict]):
 
 
 def fingerprint(sdp: str | None) -> str | None:
-    """The a=fingerprint:sha-256 value of an SDP (upper case, with colons), as both ends see it (section 13)."""
+    """Every a=fingerprint line of an SDP as one canonical text (section 13): "<algorithm> <VALUE>" per line,
+    algorithm lower case, value upper case, sorted, joined by ",". All lines, not just one, so a party in the
+    middle can't add a fingerprint of its own next to the real one (DTLS accepts any listed fingerprint), and both
+    ends get the same text even when a browser keeps only one of aiortc's lines in its re-written description.
+    The browser therefore uses the offer text as received; the PC its own SDP and the answer as received."""
+    out = set()
     for line in (sdp or "").splitlines():
         line = line.strip()
-        if line.lower().startswith("a=fingerprint:sha-256 "):
-            return line.split(" ", 1)[1].strip().upper()
-    return None
-
-
-def sole_fingerprint(sdp: str | None) -> str | None:
-    """Like fingerprint(), for the browser's answer: None unless its one a=fingerprint line is sha-256. aiortc accepts
-    a certificate that matches any listed line, so an extra line would let someone else's certificate through."""
-    found = {ln.strip() for ln in (sdp or "").splitlines() if ln.strip().lower().startswith("a=fingerprint:")}
-    return fingerprint(sdp) if len(found) == 1 else None
-
-
-def only_sha256(sdp: str) -> str:
-    """The offer with only its sha-256 fingerprint. aiortc lists sha-256, sha-384 and sha-512, and a browser checks
-    the DTLS certificate against just one of them (Chrome keeps the sha-512). The authentication is bound to the
-    sha-256 value, so it must be the only one the browser can check: otherwise a server in the middle could keep the
-    real sha-256 line and swap the line the browser really uses. The page refuses an offer with any other."""
-    lines = sdp.split("\r\n")
-    keep = [ln for ln in lines if not ln.lower().startswith("a=fingerprint:") or ln.lower().startswith("a=fingerprint:sha-256 ")]
-    return "\r\n".join(keep)
+        if line.lower().startswith("a=fingerprint:"):
+            parts = line.split(":", 1)[1].split()
+            if len(parts) == 2:
+                out.add(f"{parts[0].lower()} {parts[1].upper()}")
+    return ",".join(sorted(out)) or None
 
 
 @dataclass
@@ -141,13 +132,16 @@ class RoomHost:
         websockets errors when the server can't be reached."""
         from websockets.asyncio.client import connect
 
+        headers = {"X-SS-Host-Token": self.svc.pc.token} if self.svc.pc is not None else None
         ws = await asyncio.wait_for(
             connect(self.svc.signal_url + "/ws/host", open_timeout=CONNECT_TIMEOUT_S, max_size=MAX_MESSAGE,
-                    ping_interval=None, close_timeout=2, user_agent_header=None),
+                    ping_interval=None, close_timeout=2, user_agent_header=None, additional_headers=headers),
             CONNECT_TIMEOUT_S)
         try:
+            # a held share lives while the app keeps it (keepalive), not by a fixed time: the room lives as long
+            expires_in = ROOM_HOLD_S if self.sess.hold else max(1, int(self.sess.expires_at - time.time()))
             await ws.send(json.dumps({"t": "host", "slug": self.sess.slug, "host_secret": self.secret,
-                                      "expires_in": max(1, int(self.sess.expires_at - time.time()))}))
+                                      "expires_in": expires_in, "network": self.sess.network}))
             first = json.loads(await asyncio.wait_for(ws.recv(), CONNECT_TIMEOUT_S))
         except BaseException:
             await ws.close()
@@ -331,7 +325,7 @@ class RoomHost:
             log.warning("share_anywhere_offer_failed", session_id=self.sess.id, error=e.__class__.__name__)
             return
         await self.send({"t": "signal", "peer": room_peer,
-                         "data": {"type": pc.localDescription.type, "sdp": only_sha256(pc.localDescription.sdp)}})
+                         "data": {"type": pc.localDescription.type, "sdp": pc.localDescription.sdp}})
         link.setup_timer = asyncio.get_running_loop().call_later(
             self.svc.link_setup_s, lambda: asyncio.ensure_future(self._setup_timeout(link)))
         log.info("share_anywhere_offer_sent", session_id=self.sess.id, links=len(self.links))
@@ -391,7 +385,7 @@ class RoomHost:
         except Exception:
             pass
         finally:
-            self.svc.link_closed(self, link)
+            self.svc.channel_closed(self, link)
 
     # ---- the end --------------------------------------------------------------------------------------------
     async def close(self) -> None:
@@ -427,8 +421,18 @@ class AnywhereService:
     def __init__(self, share: "ShareService"):
         self.share = share
         cfg = share.ctx.cfg
-        self.signal_url = cfg.signal_url.rstrip("/")
-        self.page_url = cfg.share_page_url.rstrip("/")
+        # No SS_SIGNAL_URL: the free setup, this PC is the connection server behind a Cloudflare quick tunnel
+        # (app/services/share_tunnel.py). With it: an external connection server (tests, or self-hosting).
+        self.pc = None
+        if not cfg.signal_url:
+            from app.services.share_tunnel import PcServer
+
+            self.pc = PcServer(cfg)
+            self.pc.on_lost = self._tunnel_lost
+            self.pc.on_ready = self._tunnel_ready
+            self.pc.needed = lambda: {s.network for s in self.share.open_sessions()}
+        self._signal_url = cfg.signal_url.rstrip("/")
+        self._page_url = cfg.share_page_url.rstrip("/")
         self.hosts: dict[str, RoomHost] = {}   # by session id
         self.loop: asyncio.AbstractEventLoop | None = None
         self.down_after_s = DOWN_AFTER_S
@@ -447,12 +451,80 @@ class AnywhereService:
         self._closing: set[asyncio.Task] = set()   # room closes in flight (backend shutdown waits for them)
         # set by the authentication and transfer layers (M11+): what to do when a data channel opens or closes
         self.on_channel_open: Callable[[RoomHost, RtcLink], None] | None = None
-        self.on_channel_closed: Callable[[RoomHost, RtcLink], None] | None = None
+
+    @property
+    def signal_url(self) -> str:
+        return self.pc.signal_url if self.pc is not None else self._signal_url
+
+    @property
+    def page_url(self) -> str:
+        return (self.pc.public or "") if self.pc is not None else self._page_url
+
+    @property
+    def link_ready(self) -> bool:
+        """Can an Anywhere link be shown? In the free setup only once the tunnel's new address resolves."""
+        return self.pc.ready if self.pc is not None else True
+
+    def link_ready_for(self, sess: "ShareSession") -> bool:
+        """Same Wi-Fi links (the PC's own Wi-Fi address) work at once; Anywhere links once the address resolves."""
+        if self.pc is not None and sess.network == "local":
+            return True
+        return self.link_ready
+
+    def _tunnel_ready(self) -> None:
+        for sess in self.share.open_sessions():
+            if sess.network != "local":
+                self.share.emit(sess, "link_ready")
+
+    def _tunnel_lost(self) -> None:
+        """cloudflared stopped while Anywhere shares were open: their links can't work anymore (a new tunnel has a
+        new address), so they end, and the app says so. Same Wi-Fi shares don't use the tunnel."""
+        for sess in self.share.open_sessions():
+            if sess.network != "local":
+                self.share.end_session(sess, "expired", "anywhere_down")
+        if self.pc is not None and self.pc.keep and self.loop is not None:
+            self.loop.call_soon_threadsafe(self.loop.call_later, WARM_RETRY_S, self._warm_soon)
+
+    # ---- one Anywhere address per app run ---------------------------------------------------------------------
+    def keep_warm(self, loop: asyncio.AbstractEventLoop) -> None:
+        """App start: while sharing is on, the tunnel runs from now until the app quits (or sharing is turned off),
+        so no share waits for a new address. Every share still gets its own code and its own key."""
+        if self.pc is None:
+            return
+        self.loop = loop
+        self.share.ctx.settings.on_change(
+            lambda values: "sharing_enabled" in values and loop.call_soon_threadsafe(self._apply_keep))
+        self._apply_keep()
+
+    def _apply_keep(self) -> None:
+        self.pc.keep = bool(self.share.ctx.settings.get("sharing_enabled"))
+        if self.pc.keep:
+            self._warm_soon()
+        elif self.pc.tunnel_up:
+            self.pc.stop_later()
+
+    def _warm_soon(self) -> None:
+        if self.pc is not None and self.pc.keep:
+            asyncio.get_running_loop().create_task(self._warm(), name="share-tunnel-warm")
+
+    async def _warm(self) -> None:
+        try:
+            await self.pc.ensure("internet")
+        except Exception as e:  # offline, or cloudflared missing: try again later
+            log.info("share_tunnel_warm_failed", error=e.__class__.__name__)
+            if self.pc.keep and self.loop is not None:
+                self.loop.call_later(WARM_RETRY_S, self._warm_soon)
 
     # ---- availability ---------------------------------------------------------------------------------------
     def status(self) -> dict[str, Any]:
         """{available, reason} for GET /share/network: GET /health within 3 s, cached for 60 s. reason is
-        "no_internet" when this PC has no network route at all, else "server_down"."""
+        "no_internet" when this PC has no network route at all, else "server_down". In the free setup (this PC is
+        the server): whether cloudflared is there and the PC has a network; nothing is contacted."""
+        if self.pc is not None:
+            out = self.pc.available()
+            if out["available"] and not has_route():
+                out = {"available": False, "reason": "no_internet"}
+            return out
         with self._health_lock:
             now = time.monotonic()
             if self._health is not None and now - self._health[0] < HEALTH_CACHE_S:
@@ -481,26 +553,16 @@ class AnywhereService:
         t.join(HEALTH_TIMEOUT_S)
         if result.get("ok"):
             return {"available": True, "reason": None}
-        return {"available": False, "reason": "no_internet" if not self._has_route() else "server_down"}
-
-    @staticmethod
-    def _has_route() -> bool:
-        """Whether the PC has any route to the internet (a UDP "connect" sends nothing)."""
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.connect(("192.0.2.1", 9))  # TEST-NET-1: never contacted
-            return True
-        except OSError:
-            return False
-
-    def forget_status(self) -> None:
-        self._health = None
+        return {"available": False, "reason": "no_internet" if not has_route() else "server_down"}
 
     # ---- rooms ------------------------------------------------------------------------------------------------
     async def open(self, sess: "ShareSession") -> None:
         """Host the session's room (POST /share/sessions with mode "anywhere"). A taken slug gets a new one.
         ANYWHERE_UNAVAILABLE when the connection server can't be reached or refuses the room."""
         self.loop = asyncio.get_running_loop()
+        if self.pc is not None:
+            # the PC's own connection server, plus its Wi-Fi listener or the tunnel (ANYWHERE_UNAVAILABLE if not)
+            await self.pc.ensure(sess.network)
         host = RoomHost(self, sess)
         result: str | None = None
         for _ in range(SLUG_TRIES):
@@ -511,7 +573,7 @@ class AnywhereService:
             except Exception as e:
                 log.info("share_anywhere_unreachable", session_id=sess.id, error=e.__class__.__name__)
                 self._health = (time.monotonic(), {"available": False,
-                                                    "reason": "no_internet" if not self._has_route() else "server_down"})
+                                                    "reason": "no_internet" if not has_route() else "server_down"})
                 raise AppError("ANYWHERE_UNAVAILABLE", "Anywhere isn't available right now",
                                details={"reason": self._health[1]["reason"]}) from None
             if result != "slug_taken":
@@ -558,13 +620,15 @@ class AnywhereService:
         """The session ended (Done, expiry, shutdown): close its room. Safe to call from any thread."""
         host = self.hosts.pop(sess.id, None)
         loop = self.loop
-        if host is None or loop is None or loop.is_closed():
+        if loop is None or loop.is_closed() or (host is None and self.pc is None):
             return
 
         def start_close():
-            task = loop.create_task(host.close(), name="share-anywhere-close")
-            self._closing.add(task)
-            task.add_done_callback(self._closing.discard)
+            if host is not None:
+                task = loop.create_task(host.close(), name="share-anywhere-close")
+                self._closing.add(task)
+                task.add_done_callback(self._closing.discard)
+            self._stop_tunnel_if_idle()  # the last share ended: the tunnel and the server stop after a grace
 
         try:
             on_loop = asyncio.get_running_loop() is loop
@@ -577,6 +641,11 @@ class AnywhereService:
                 loop.call_soon_threadsafe(start_close)
             except RuntimeError:  # the loop is shutting down
                 pass
+
+    def _stop_tunnel_if_idle(self) -> None:
+        """After a grace, the PC stops what the open shares don't need anymore (Wi-Fi listener, tunnel, server)."""
+        if self.pc is not None:
+            self.pc.stop_later()
 
     def room_gone(self, sess: "ShareSession", code: str) -> None:
         """The connection server ended the room (it expired there, or it can't be had again)."""
@@ -592,10 +661,12 @@ class AnywhereService:
             await asyncio.wait(list(self._closing), timeout=5)
         if self._sweeper is not None:
             self._sweeper.cancel()
+        if self.pc is not None:
+            await self.pc.aclose()
 
     async def _sweep_loop(self) -> None:
         """Expire and idle-close Anywhere sessions (the LAN share server's sweeper only runs with a LAN share)."""
-        while self.share.open_sessions("anywhere"):
+        while self.share.open_sessions():
             await asyncio.sleep(2.0)
             try:
                 self.share.sweep()
@@ -619,8 +690,6 @@ class AnywhereService:
         link.channel_gone = True
         if link.protocol is not None:
             link.protocol.closed()
-        if self.on_channel_closed is not None:
-            self.on_channel_closed(host, link)
 
     def authenticated(self, host: RoomHost, link: RtcLink, protocol: Any) -> None:
         """A device passed the authentication: it keeps only this connection (an older one of the same device is
@@ -634,9 +703,8 @@ class AnywhereService:
             host.lock_target, host.locked_peer = link.room_peer, None
             asyncio.ensure_future(host.send({"t": "lock", "peer": link.room_peer}))  # resent until "locked"
 
-    def link_closed(self, host: RoomHost, link: RtcLink) -> None:
-        self.channel_closed(host, link)
-
     def link_url(self, sess: "ShareSession") -> str:
-        """The link the user sends: the page on the connection server, with the key in the fragment only."""
-        return f"{self.page_url}/s/{sess.slug}#k={sess.key}"
+        """The link the user sends: the page on the connection server, with the key in the fragment only. Same Wi-Fi
+        in the free setup: the PC's own Wi-Fi address (http://192.168.x.y:port), no tunnel."""
+        base = self.pc.lan_url if self.pc is not None and sess.network == "local" else self.page_url
+        return f"{base}/s/{sess.slug}#k={sess.key}"

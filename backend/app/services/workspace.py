@@ -98,23 +98,6 @@ class WorkspaceService:
             self.ctx.db.execute("UPDATE workspace SET status = ? WHERE id = 1 AND status != ?", (status, status))
 
     # ---- stats ------------------------------------------------------------------------------
-    def stats(self) -> dict[str, Any]:
-        self.require_root()
-        db = self.ctx.db
-        by_status = {r["status"]: r["n"] for r in db.query("SELECT status, COUNT(*) AS n FROM files GROUP BY status")}
-        by_ext = {r["ext"] or "(none)": r["n"] for r in db.query(
-            "SELECT ext, COUNT(*) AS n FROM files GROUP BY ext ORDER BY n DESC")}
-        by_kind = {r["kind"]: r["n"] for r in db.query("SELECT kind, COUNT(*) AS n FROM files GROUP BY kind")}
-        return {
-            "files_total": sum(by_status.values()),
-            "by_status": by_status,
-            "by_ext": by_ext,
-            "by_kind": by_kind,
-            "chunks": db.scalar("SELECT COUNT(*) FROM chunks") or 0,
-            "summaries": db.scalar("SELECT COUNT(*) FROM summaries") or 0,
-            "size_bytes": db.scalar("SELECT COALESCE(SUM(size_bytes), 0) FROM files") or 0,
-        }
-
     # ---- exclusions -------------------------------------------------------------------------
     def matcher(self) -> ExclusionMatcher:
         with self._lock:

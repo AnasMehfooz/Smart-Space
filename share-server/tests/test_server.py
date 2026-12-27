@@ -1,7 +1,4 @@
 """Connection server: rooms, relay, limits, lock, expiry, TURN credentials, page and headers (spec 12 and 18)."""
-import base64
-import hashlib
-import hmac
 import logging
 import time
 
@@ -12,7 +9,7 @@ from starlette.websockets import WebSocketDisconnect
 from shareserver.app import create_app
 from shareserver.config import Settings
 from shareserver.hub import Hub
-from shareserver.turn import slug_hash, turn_credentials
+from shareserver.hub import slug_hash
 
 SLUG = "k4f9p2xq"
 SECRET = "h" * 32
@@ -40,11 +37,11 @@ class Clock:
 def env(tmp_path):
     page = tmp_path / "page"
     page.mkdir()
-    (page / "index.html").write_text('<html lang="en"><link rel="stylesheet" href="/s/{{SLUG}}/share.css">'
-                                     '<script src="/s/{{SLUG}}/share.js"></script><p>{{SLUG}}</p>', encoding="utf-8")
-    (page / "share.js").write_text("console.log(1)", encoding="utf-8")
+    (page / "index.html").write_text('<link rel="stylesheet" href="/s/{{SLUG}}/share.css">'
+                                     '<script src="/s/{{SLUG}}/rtc.js"></script><p>{{SLUG}}</p>', encoding="utf-8")
+    (page / "rtc.js").write_text("console.log(1)", encoding="utf-8")
     (page / "share.css").write_text("p{}", encoding="utf-8")
-    s = Settings(public_host="share.example.test", turn_secret="turn-secret", page_dir=page)
+    s = Settings(public_host="share.example.test", stun_urls=["stun:stun.example.test:3478"], page_dir=page)
     clock = Clock()
     hub = Hub(s, clock=clock)
     with TestClient(create_app(s, hub)) as c:
@@ -106,14 +103,6 @@ def closed(ws):
 
 
 # ---- HTTP ---------------------------------------------------------------------------------------------------
-def test_real_page_gets_the_anywhere_flag():
-    """The flag is put into the real share page (backend/app/share_page), so the tag it replaces must be there."""
-    from shareserver.config import _default_page_dir
-    html = (_default_page_dir() / "index.html").read_text(encoding="utf-8")
-    assert html.count('<html lang="en">') == 1
-
-
-
 def test_health_page_static_and_headers(env):
     c, *_ = env
     r = c.get("/health")
@@ -126,38 +115,25 @@ def test_health_page_static_and_headers(env):
         assert "script-src 'self'" in h["content-security-policy"]
     page = c.get("/s/zzzz9999")  # unknown slugs get the page too: slugs can't be probed
     assert page.status_code == 200 and "<p>zzzz9999</p>" in page.text and "{{SLUG}}" not in page.text
-    assert page.text.startswith('<html lang="en" data-anywhere="1">')  # the page then uses the data channel
     js = page.text.split('src="')[1].split('"')[0]
-    assert js.startswith("/static/share.") and js.endswith(".js")
+    assert js.startswith("/static/rtc.") and js.endswith(".js")
     r = c.get(js)
     assert r.text == "console.log(1)" and "immutable" in r.headers["cache-control"]
-    assert c.get("/static/share.js").status_code == 404
+    assert c.get("/static/rtc.js").status_code == 404
     assert c.get("/s/BAD..slug").status_code == 404
     assert c.get("/api/v1/health").status_code == 404
 
 
-def test_turn_credentials_format(env):
-    c, hub, clock, s = env
-    h = host(c)
-    assert h.receive_json() == {"t": "hosted"}
-    ice = h.receive_json()["iceServers"]
-    assert ice[0] == {"urls": ["stun:share.example.test:3478"]}
-    turn = ice[1]
-    assert turn["urls"] == ["turn:share.example.test:3478?transport=udp", "turn:share.example.test:3478?transport=tcp",
-                            "turns:share.example.test:5349"]
-    expiry, tag = turn["username"].split(":")
-    assert tag == slug_hash(SLUG) and SLUG not in turn["username"]
-    assert abs(int(expiry) - (time.time() + 7200)) < 60  # valid 2 h
-    mac = base64.b64encode(hmac.new(b"turn-secret", turn["username"].encode(), hashlib.sha1).digest()).decode()
-    assert turn["credential"] == mac
-    assert turn_credentials("x", SLUG, 10, now=0) == ("10:" + slug_hash(SLUG),
-                                                       base64.b64encode(hmac.new(b"x", f"10:{slug_hash(SLUG)}".encode(), hashlib.sha1).digest()).decode())
 
 
-def test_no_turn_secret_means_stun_only_and_local_dev_none():
-    from shareserver.turn import ice_servers
-    assert ice_servers(Settings(public_host="h.test"), SLUG) == [{"urls": ["stun:h.test:3478"]}]
-    assert ice_servers(Settings(), SLUG) == []
+
+
+def test_ice_servers_are_stun_only():
+    from shareserver.hub import ice_servers
+    stun = ["stun:stun.example.test:3478"]
+    assert ice_servers(Settings(stun_urls=stun)) == [{"urls": stun}]
+    assert ice_servers(Settings(stun_urls=stun), stun=False) == []  # a same-network room asks no server outside
+    assert ice_servers(Settings()) == []
 
 
 # ---- rooms ----------------------------------------------------------------------------------------------------
@@ -427,12 +403,3 @@ def test_logs_never_carry_slugs_secrets_or_bodies(env, caplog):
     for bad in (SLUG, SECRET, "SECRETSDP", j["rejoin"], "testclient"):
         assert bad not in text
 
-
-def test_uvicorn_never_logs_ips_or_paths():
-    """uvicorn would log "<ip> - WebSocket /ws/join/<slug> [accepted]" at INFO."""
-    from shareserver.__main__ import configure_logging
-
-    configure_logging()
-    assert not logging.getLogger("uvicorn.error").isEnabledFor(logging.INFO)
-    assert not logging.getLogger("uvicorn.access").isEnabledFor(logging.INFO)
-    assert logging.getLogger("shareserver").isEnabledFor(logging.INFO)

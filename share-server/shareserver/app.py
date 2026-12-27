@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import hmac
 import json
 import logging
 
@@ -21,7 +22,7 @@ from .hub import SLUG_RE, Hub, Peer, Room
 
 log = logging.getLogger("shareserver")
 
-ASSETS = {"share.js": "text/javascript; charset=utf-8", "share.css": "text/css; charset=utf-8"}
+ASSETS = {"rtc.js": "text/javascript; charset=utf-8", "share.css": "text/css; charset=utf-8"}
 
 
 class Page:
@@ -39,8 +40,6 @@ class Page:
                 hashed = f"{stem}.{hashlib.sha256(body).hexdigest()[:12]}.{ext}"
                 self.static[hashed] = (body, ctype)
                 html = html.replace(f"/s/{{{{SLUG}}}}/{name}", f"/static/{hashed}")
-            # the same page as Same Wi-Fi; data-anywhere makes it use the WebRTC transport (RtcTransport)
-            html = html.replace("<html lang=\"en\">", "<html lang=\"en\" data-anywhere=\"1\">", 1)
             self.html, self.ok = html, True
         except OSError:
             log.warning("page_missing")
@@ -59,22 +58,19 @@ class WsSocket:
 
     async def close(self, code: int = 1000) -> None:
         if self.ws.application_state == WebSocketState.CONNECTED:
-            try:
-                await self.ws.close(code)
-            except (WebSocketDisconnect, RuntimeError, OSError):
-                pass  # the other side was already gone
+            await self.ws.close(code)
 
 
 def client_ip(settings: Settings, scope_client, headers) -> str:
-    if settings.trust_proxy:
-        xff = headers.get("x-forwarded-for")
-        if xff:
-            return xff.split(",")[-1].strip()  # the entry the trusted proxy (Caddy) added
+    if settings.trust_cf and scope_client is not None and scope_client.host in ("127.0.0.1", "::1"):
+        cf = headers.get("cf-connecting-ip")
+        if cf:
+            return cf.strip()  # set by Cloudflare's edge, through cloudflared on 127.0.0.1 (a device on the Wi-Fi
+                               # connects directly, so its own header is never believed)
     return scope_client.host if scope_client else "?"
 
 
-def create_app(settings: Settings | None = None, hub: Hub | None = None) -> FastAPI:
-    settings = settings or Settings.from_env()
+def create_app(settings: Settings, hub: Hub | None = None) -> FastAPI:
     hub = hub or Hub(settings)
     page = Page(settings.page_dir)
 
@@ -99,15 +95,17 @@ def create_app(settings: Settings | None = None, hub: Hub | None = None) -> Fast
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.state.hub, app.state.settings = hub, settings
 
-    csp = ("default-src 'self'; connect-src 'self'" + (f" wss://{settings.public_host}" if settings.public_host else "")
-           + "; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
-           "form-action 'self'")
+    def csp() -> str:  # public_host can be set after start (the tunnel's name is known only then)
+        return ("default-src 'self'; connect-src 'self'" + (f" wss://{settings.public_host}" if settings.public_host else "")
+                + "".join(f" ws://{o}" for o in settings.lan_origins)
+                + "; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+                "form-action 'self'")
 
     @app.middleware("http")
     async def headers(request, call_next):
         resp = await call_next(request)
         resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-        resp.headers["Content-Security-Policy"] = csp
+        resp.headers["Content-Security-Policy"] = csp()
         resp.headers["Referrer-Policy"] = "no-referrer"
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["X-Content-Type-Options"] = "nosniff"
@@ -165,6 +163,11 @@ def create_app(settings: Settings | None = None, hub: Hub | None = None) -> Fast
 
     @app.websocket("/ws/host")
     async def ws_host(ws: WebSocket):
+        if settings.host_token:
+            given = ws.headers.get("x-ss-host-token", "")
+            if not hmac.compare_digest(given.encode(), settings.host_token.encode()):
+                await ws.close(1008)  # before accept: only this PC may open rooms
+                return
         if not await admitted(ws):
             return
         sock = WsSocket(ws)

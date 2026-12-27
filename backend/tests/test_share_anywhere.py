@@ -38,7 +38,7 @@ def anywhere(tmp_path, signal, monkeypatch):
 
 
 def new(c, ids, direction="send"):
-    body = {"mode": "anywhere", "direction": direction}
+    body = {"direction": direction}
     if direction == "send":
         body["file_ids"] = [ids["Report.pdf"]]
     r = c.post("/api/v1/share/sessions", json=body)
@@ -55,13 +55,11 @@ def test_create_hosts_a_room_and_delete_removes_it(anywhere):
     c, ctx, ids, events, signal = anywhere
     s = new(c, ids)
     sess = ctx.share.get(s["id"])
-    assert s["mode"] == "anywhere" and s["code"] is None and s["status"] == "waiting"
-    assert len(sess.slug) == 8
-    assert s["url"] == s["qr_url"] == f"https://share.example.test/s/{sess.slug}#k={sess.key}"
+    assert s["status"] == "waiting" and len(sess.slug) == 6
+    assert s["url"] == f"https://share.example.test/s/{sess.slug}#k={sess.key}"
     left = time.time() + 3600 - sess.expires_at
     assert -5 < left < 5  # 1 hour
     assert wait_for(lambda: sess.slug in signal.hub.rooms, 5)
-    assert not ctx.share.server_running  # Anywhere opens no listening port
     assert c.delete(f"/api/v1/share/sessions/{s['id']}").status_code == 204
     assert wait_for(lambda: sess.slug not in signal.hub.rooms, 5)
     assert signal.hub.tombstones[sess.slug][0] == "closed"
@@ -124,7 +122,7 @@ def test_unavailable_when_the_server_is_down(tmp_path):
         c.put("/api/v1/workspace", json={"root_path": str(root)})
         net = c.get("/api/v1/share/network").json()["anywhere"]
         assert net["available"] is False and net["reason"] in ("server_down", "no_internet")
-        r = c.post("/api/v1/share/sessions", json={"mode": "anywhere", "direction": "receive"})
+        r = c.post("/api/v1/share/sessions", json={"direction": "receive"})
         assert r.status_code == 503 and r.json()["error"]["code"] == "ANYWHERE_UNAVAILABLE"
         assert not c.app.state.ctx.share.open_sessions()
 
@@ -143,7 +141,6 @@ def test_anywhere_down_when_the_server_stays_away(anywhere, monkeypatch):
 
 def test_slug_taken_picks_another(anywhere, monkeypatch):
     c, ctx, ids, events, signal = anywhere
-    from app.services import share as share_mod
 
     real = ctx.share._new_slug
     first = {"n": 0}
@@ -176,42 +173,19 @@ def test_backend_shutdown_closes_the_rooms(tmp_path, signal):
     with TestClient(create_app(cfg)) as c:
         auth(c)
         c.put("/api/v1/workspace", json={"root_path": str(root)})
-        r = c.post("/api/v1/share/sessions", json={"mode": "anywhere", "direction": "receive"})
+        r = c.post("/api/v1/share/sessions", json={"direction": "receive"})
         slug = c.app.state.ctx.share.get(r.json()["id"]).slug
         assert wait_for(lambda: slug in signal.hub.rooms, 5)
     assert wait_for(lambda: slug not in signal.hub.rooms, 5)
 
 
-def test_lan_sessions_are_unchanged_by_anywhere(anywhere, monkeypatch):
-    c, ctx, ids, events, signal = anywhere
-    from app.services import share as share_mod
-
-    monkeypatch.setattr(share_mod, "lan_addresses", lambda: (["192.168.1.24"], "192.168.1.24"))
-    r = c.post("/api/v1/share/sessions", json={"direction": "send", "file_ids": [ids["Report.pdf"]]})
-    s = r.json()
-    assert s["mode"] == "lan" and s["code"] and s["url"].startswith("http://192.168.1.24:")
-    assert not signal.hub.rooms and ctx.share.server_running
 
 
 def test_fingerprint_parsing():
     sdp = "v=0\r\na=fingerprint:sha-256 ab:CD:01\r\na=setup:actpass\r\n"
-    assert anywhere_mod.fingerprint(sdp) == "AB:CD:01"
-    assert anywhere_mod.fingerprint("v=0\r\na=fingerprint:sha-1 AA\r\n") is None
+    assert anywhere_mod.fingerprint(sdp) == "sha-256 AB:CD:01"
+    assert anywhere_mod.fingerprint("v=0\r\na=fingerprint:sha-256\r\n") is None  # no value
     assert anywhere_mod.fingerprint(None) is None
-
-
-def test_offer_and_answer_carry_one_fingerprint():
-    """A browser checks the certificate against one of the offer's lines (Chrome: the sha-512 one) and aiortc against
-    any of the answer's, while the authentication is bound to the sha-256 value. So the PC sends only the sha-256
-    line and refuses an answer with any other."""
-    sdp = ("v=0\r\na=fingerprint:sha-256 AA:BB\r\na=fingerprint:sha-384 CC\r\n"
-           "a=fingerprint:sha-512 DD\r\na=setup:actpass\r\n")
-    assert anywhere_mod.only_sha256(sdp) == "v=0\r\na=fingerprint:sha-256 AA:BB\r\na=setup:actpass\r\n"
-    assert anywhere_mod.sole_fingerprint(anywhere_mod.only_sha256(sdp)) == "AA:BB"
-    assert anywhere_mod.sole_fingerprint(sdp) is None
-    two = "a=fingerprint:sha-256 AA:BB\r\na=fingerprint:sha-256 EE:FF\r\n"
-    assert anywhere_mod.sole_fingerprint(two) is None
-    assert anywhere_mod.sole_fingerprint("a=fingerprint:sha-1 AA\r\n") is None
 
 
 def test_ice_config_skips_bad_entries():

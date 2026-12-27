@@ -1,6 +1,7 @@
 mod commands;
 mod desktop;
 mod sidecar;
+mod theme;
 
 use tauri::Manager;
 
@@ -46,10 +47,8 @@ pub fn run() {
             commands::show_in_app,
             commands::get_autostart,
             commands::set_autostart,
-            commands::hide_main,
-            commands::quit_app,
-            commands::quick_toggle,
-            commands::open_data_folder
+            commands::open_data_folder,
+            theme::system_theme
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -1,7 +1,14 @@
 # PyInstaller spec for the SMART SPACE backend sidecar (SDD 14, step 1). One-folder mode.
 #   uv run --python 3.11 --with pyinstaller pyinstaller smartspace-backend.spec --noconfirm
 # Output: dist/smartspace-backend/smartspace-backend.exe (+ _internal/)
+import os
+import sys
+
 from PyInstaller.utils.hooks import collect_all, collect_submodules
+
+# The connection server (share-server/) runs inside the backend for the free sharing setup (share_tunnel.py).
+SHARE_SERVER = os.path.abspath(os.path.join("..", "share-server"))
+sys.path.insert(0, SHARE_SERVER)
 
 datas, binaries, hiddenimports = [], [], []
 for pkg in ("lancedb", "lance", "pyarrow", "onnxruntime", "rapidocr_onnxruntime", "fastembed", "tokenizers",
@@ -20,10 +27,11 @@ datas += [
     ("app/download_allowlist.json", "app"),
 ]
 hiddenimports += collect_submodules("app")
+hiddenimports += collect_submodules("shareserver")
 
 a = Analysis(
     ["run_backend.py"],
-    pathex=["."],
+    pathex=[".", SHARE_SERVER],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

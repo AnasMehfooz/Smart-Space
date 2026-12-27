@@ -68,17 +68,13 @@ class Config:
     llm_external_url: str | None = None
     token_generated: bool = False
     console_log: bool = True
-    # Share and Receive, Same Wi-Fi: the LAN share server (only runs while a share is open). A stable port keeps
-    # the Windows firewall rule predictable; if it is busy a free one is used.
-    share_port: int = 8731
-    share_host: str = "0.0.0.0"
-    # After the last share ends the server answers "stopped" for this long, so open share pages (they poll every
-    # 3 s) show "Sharing was stopped" instead of "Connection lost". Only ended links are answered meanwhile.
-    share_stop_grace_s: float = 6.0
-    # Share and Receive, Anywhere: the connection server that introduces the two devices (the PC only connects out)
-    # and where the share page is hosted. The domain is a placeholder until it is decided at deploy time.
-    signal_url: str = "wss://share.smartspace.app"
-    share_page_url: str = "https://share.smartspace.app"
+    # Share and Receive (WebRTC): the connection server that introduces the two devices (the PC only
+    # connects out) and where the share page is hosted. Empty (the default) = the free setup: this PC runs it
+    # itself behind a Cloudflare quick tunnel while a share is open (app/services/share_tunnel.py).
+    signal_url: str = ""
+    share_page_url: str = ""
+    # SS_CLOUDFLARED: explicit path to cloudflared(.exe) (else next to the backend, data_dir/tools, or PATH)
+    cloudflared_path: Path | None = None
     extra: dict = field(default_factory=dict)
 
     @property
@@ -146,10 +142,9 @@ def load_config(**overrides) -> Config:
         "llama_server_path": Path(llama_server) if llama_server else None,
         "llm_external_url": env.get("SS_LLM_EXTERNAL_URL") or None,
         "token_generated": generated,
-        "share_port": int(env.get("SS_SHARE_PORT") or 8731),
-        "share_host": env.get("SS_SHARE_HOST") or "0.0.0.0",
-        "signal_url": (env.get("SS_SIGNAL_URL") or "wss://share.smartspace.app").rstrip("/"),
-        "share_page_url": (env.get("SS_SHARE_PAGE_URL") or "https://share.smartspace.app").rstrip("/"),
+        "signal_url": (env.get("SS_SIGNAL_URL") or "").rstrip("/"),
+        "share_page_url": (env.get("SS_SHARE_PAGE_URL") or "").rstrip("/"),
+        "cloudflared_path": Path(env["SS_CLOUDFLARED"]) if env.get("SS_CLOUDFLARED") else None,
     }
     values.update(overrides)
     return Config(**values)

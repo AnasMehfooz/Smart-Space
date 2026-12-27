@@ -1,41 +1,18 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import tailwindcss from "@tailwindcss/vite";
-import path from "node:path";
-import process from "node:process";
-const host = process.env.TAURI_DEV_HOST;
 
-// https://vite.dev/config/
-export default defineConfig(() => ({
-  plugins: [react(), tailwindcss()],
+// Port 5173 is what the desktop shell (frontend/src-tauri) loads in dev mode. Requests go to the backend
+// through the /api proxy (same origin), so no CORS entry is needed.
+const backend = `http://127.0.0.1:${process.env.SS_PORT || 8765}`;
 
-  // "@/components/ui/button" -> src/components/ui/button (used by shadcn)
-  resolve: {
-    alias: {
-      "@": path.resolve(import.meta.dirname, "./src"),
-    },
-  },
-
-  // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
-  //
-  // 1. prevent Vite from obscuring rust errors
+export default defineConfig({
+  plugins: [react()],
   clearScreen: false,
-  // 2. tauri expects a fixed port, fail if that port is not available.
-  //    5173 is the dev origin the backend allows in CORS (backend/app/main.py).
   server: {
+    host: "localhost",
     port: 5173,
     strictPort: true,
-    host: host || "127.0.0.1",
-    hmr: host
-      ? {
-          protocol: "ws",
-          host,
-          port: 5174,
-        }
-      : undefined,
-    watch: {
-      // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
-    },
+    proxy: { "/api": { target: backend, changeOrigin: true } },
   },
-}));
+  build: { chunkSizeWarningLimit: 1600 },
+});

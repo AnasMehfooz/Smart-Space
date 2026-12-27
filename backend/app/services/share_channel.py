@@ -11,8 +11,8 @@ Both ends prove they know it, bound to the DTLS fingerprints each of them really
                     "mac": b64(HMAC_SHA256(key, "ss-auth-v1|pc|" + fp_pc + "|" + fp_browser))}
                    or {"t":"auth_fail"}, then the channel closes
 
-key is the UTF-8 text of the k value; fp_* is the a=fingerprint:sha-256 value (upper case, with colons) of the PC's
-and the browser's SDP; b64 is standard base64. A server that swapped the SDP to sit in the middle has its own
+key is the UTF-8 text of the k value; fp_* is every a=fingerprint line of the PC's and the browser's SDP as one
+canonical text (share_anywhere.fingerprint: "sha-256 AB:..,sha-512 CD:..", sorted); b64 is standard base64. A server that swapped the SDP to sit in the middle has its own
 DTLS certificates, so the two sides see different fingerprints and the MACs don't match. Three failed
 authentications lock the session.
 
@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING, Any
 
 from app.errors import AppError
 from app.logging_setup import get_logger
-from app.services.share_anywhere import fingerprint, sole_fingerprint
+from app.services.share_anywhere import fingerprint
 
 if TYPE_CHECKING:
     from app.services.share import Peer
@@ -51,9 +51,43 @@ log = get_logger("share")
 
 AUTH_TIMEOUT_S = 15.0         # the browser must authenticate this soon after the channel opened
 MAX_TEXT = 16 * 1024          # every message on the channel is at most 16 KB (safe on Safari too)
+LIST_BUDGET = 14 * 1024       # a list message stays well within that
+PIECE = 1024 * 1024           # files move in 1 MiB pieces, each with its SHA-256
 MAX_LABEL = 40
 CLOSE_AFTER_FAIL_S = 0.5      # let auth_fail reach the browser before the connection closes
 SILENCE_S = 30.0              # no message from a ready device for this long: treat it as a drop
+
+
+def piece_count(size: int) -> int:
+    return (size + PIECE - 1) // PIECE
+
+
+def piece_len(size: int, p: int) -> int:
+    return min(PIECE, size - p * PIECE)
+
+
+def ranges(pieces: set[int]) -> list[list[int]]:
+    out: list[list[int]] = []
+    for p in sorted(pieces):
+        if out and p == out[-1][1] + 1:
+            out[-1][1] = p
+        else:
+            out.append([p, p])
+    return out
+
+
+def split(msg: dict, key: str, items: list[dict]) -> list[dict]:
+    """msg with items under key, in as many messages as needed to stay under the limit ("more": another follows)."""
+    out, batch, size = [], [], 0
+    for it in items:
+        n = len(json.dumps(it, separators=(",", ":"))) + 1
+        if batch and size + n > LIST_BUDGET:
+            out.append({**msg, key: batch, "more": True})
+            batch, size = [], 0
+        batch.append(it)
+        size += n
+    out.append({**msg, key: batch})
+    return out
 
 
 def auth_mac(key: str, who: str, fp_pc: str, fp_browser: str) -> str:
@@ -178,7 +212,7 @@ class ChannelProtocol:
         sess, pc = self.sess, self.link.pc
         mac = msg.get("mac")
         fp_pc = fingerprint(pc.localDescription.sdp if pc.localDescription else None)
-        fp_browser = sole_fingerprint(pc.remoteDescription.sdp if pc.remoteDescription else None)
+        fp_browser = fingerprint(pc.remoteDescription.sdp if pc.remoteDescription else None)
         if msg.get("t") != "auth" or msg.get("v") != 1 or not isinstance(mac, str) or not fp_pc or not fp_browser:
             return self._fail()
         expected = auth_mac(sess.key, "browser", fp_pc, fp_browser)
@@ -198,7 +232,7 @@ class ChannelProtocol:
             return self.close(CLOSE_AFTER_FAIL_S)
         if peer is None:
             try:
-                peer = self.share.add_peer(sess, clean_label(msg.get("label")), None)
+                peer = self.share.add_peer(sess, clean_label(msg.get("label")))
             except AppError as e:
                 self.send({"t": "error", "code": "already_used" if e.code == "SHARE_ALREADY_USED" else "closed"})
                 return self.close(CLOSE_AFTER_FAIL_S)

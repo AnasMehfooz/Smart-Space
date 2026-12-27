@@ -41,7 +41,6 @@ def default_roots(own_models_dir: Path) -> list[Path]:
         roots.append(Path(env["APPDATA"]) / "SmartSpace" / "models")
     if env.get("LOCALAPPDATA"):
         roots.append(Path(env["LOCALAPPDATA"]) / "SmartSpace" / "models")
-    roots.append(Path("C:/SmartSpaceDemo/models") if os.name == "nt" else home / "SmartSpaceDemo" / "models")
     hf = env.get("HF_HUB_CACHE") or (str(Path(env["HF_HOME"]) / "hub") if env.get("HF_HOME") else None)
     roots.append(Path(hf) if hf else home / ".cache" / "huggingface" / "hub")
     roots += [home / ".lmstudio" / "models", home / ".cache" / "lm-studio" / "models",

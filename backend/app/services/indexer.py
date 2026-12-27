@@ -152,8 +152,6 @@ class IndexService:
                 self.queue_missing_summaries()
             else:
                 self.cancel_summaries()
-        if "index_on_battery" in changed and changed["index_on_battery"]:
-            self._set_paused("battery", False)
 
     # =========================================================================================
     # state
@@ -184,9 +182,6 @@ class IndexService:
             if r in self._paused:
                 return r
         return None
-
-    def is_scanning(self) -> bool:
-        return self._scanning
 
     def _has_pipeline_jobs(self) -> bool:
         return bool(
@@ -1008,7 +1003,7 @@ class IndexService:
             try:
                 b = battery_status()
                 on_battery = b["present"] and not b["plugged"]
-                self._set_paused("battery", on_battery and not self.ctx.settings.get("index_on_battery"))
+                self._set_paused("battery", on_battery)
 
                 total = psutil.cpu_percent(None)
                 own = proc.cpu_percent(None) / ncpu

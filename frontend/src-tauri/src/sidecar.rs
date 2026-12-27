@@ -1,7 +1,7 @@
 //! Starts the backend when the app opens and stops it when the app closes.
 //!
-//! Development (`npm run tauri dev`): runs the Python backend from ../../backend with `uv`, like
-//! scripts\dev_backend.ps1, on port 8765 with the token "dev". If a backend already answers there (e.g. started by
+//! Development (`npm run tauri dev`, or scripts\start-app.ps1): runs the Python backend from ../../backend with
+//! `uv`, like scripts\dev_backend.ps1, on port 8765 with the token "dev". If a backend already answers there (e.g. started by
 //! hand), the app uses it and leaves it running when it closes.
 //!
 //! Installed app: starts the PyInstaller backend shipped inside the installer (resource folder `backend/`, built
@@ -150,12 +150,10 @@ fn spawn(info: &BackendInfo, launch: &Launch) -> std::io::Result<Child> {
             let backend_dir = std::env::var_os("SS_BACKEND_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("backend"));
-            let data_dir = std::env::var("SS_DATA_DIR").unwrap_or_else(|_| r"C:\SmartSpaceDemo".to_string());
             let mut cmd = Command::new("uv");
             cmd.args(["run", "--python", "3.11", "python", "-m", "app"])
                 .current_dir(backend_dir)
-                .env("SS_DEV", "1")
-                .env("SS_DATA_DIR", data_dir);
+                .env("SS_DEV", "1");
             cmd
         }
         Launch::Bundled(exe) => {

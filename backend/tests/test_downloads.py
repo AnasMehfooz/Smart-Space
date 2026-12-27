@@ -122,8 +122,6 @@ def test_local_copy_is_reused_instead_of_downloading(tmp_path, monkeypatch):
         monkeypatch.setattr(ctx.downloads, "_open", _no_network)
         row = next(m for m in c.get("/api/v1/models/catalog").json() if m["id"] == "dl-test")
         assert row["local_copy"] == str(other)
-        alt = next(a for a in c.get("/api/v1/models/recommendations").json()["alternatives"] if a["id"] == "dl-test")
-        assert alt["local_copy"] == str(other) and "found on this PC" in alt["note"]
         assert c.post("/api/v1/models/dl-test/download").status_code == 202
         assert wait_for(lambda: ctx.models.is_installed("dl-test"), timeout=20)
         dest = ctx.models.model_dir(ctx.catalog.get("dl-test")) / "weights.bin"

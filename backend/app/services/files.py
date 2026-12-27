@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import io
-from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
-from app.db import utcnow
 from app.db.database import ns_to_iso
 from app.errors import AppError
 from app.services.paths import clean_rel, safe_join
@@ -51,35 +49,6 @@ class FilesService:
         return row
 
     # ---- tree -------------------------------------------------------------------------------
-    def tree(self, parent: str | None) -> list[dict[str, Any]]:
-        self.ctx.workspace.require_root()
-        prefix = clean_rel(parent)
-        if prefix:
-            rows = self.db.query("SELECT id, rel_path, name, status, skip_reason FROM files WHERE rel_path LIKE ? ESCAPE '\\'",
-                                 (_like_escape(prefix) + "/%",))
-        else:
-            rows = self.db.query("SELECT id, rel_path, name, status, skip_reason FROM files")
-        cut = len(prefix) + 1 if prefix else 0
-        dirs: dict[str, dict[str, Any]] = {}
-        children: dict[str, set[str]] = defaultdict(set)
-        files: list[dict[str, Any]] = []
-        for r in rows:
-            rest = r["rel_path"][cut:]
-            if "/" in rest:
-                head, tail = rest.split("/", 1)
-                d = dirs.setdefault(head, {"name": head, "rel_path": f"{prefix}/{head}" if prefix else head,
-                                           "type": "dir", "file_count": 0, "indexed_count": 0})
-                d["file_count"] += 1
-                if r["status"] == "indexed":
-                    d["indexed_count"] += 1
-                children[head].add(tail.split("/", 1)[0])
-            else:
-                files.append({"name": r["name"], "rel_path": r["rel_path"], "type": "file", "file_id": r["id"],
-                              "status": r["status"], "skip_reason": r["skip_reason"]})
-        for name, d in dirs.items():
-            d["child_count"] = len(children[name])
-        return sorted(dirs.values(), key=lambda d: d["name"].casefold()) + sorted(files, key=lambda f: f["name"].casefold())
-
     # ---- list -------------------------------------------------------------------------------
     def list(self, *, folder: str | None, ext: str | None, kind: str | None, status: str | None, tag: str | None,
              doc_type: str | None, q_name: str | None, sort: str, order: str, limit: int, offset: int) -> dict[str, Any]:
@@ -196,22 +165,3 @@ class FilesService:
         img.save(buf, format="JPEG", quality=82)
         return buf.getvalue()
 
-    def set_user_tags(self, file_id: int, tags: list[str]) -> dict[str, Any]:
-        """Replace the user's tags (AI tags are untouched)."""
-        self.require(file_id)
-        clean: list[str] = []
-        for t in tags:
-            t = " ".join(str(t).split()).strip().lower()
-            if t and len(t) <= 40 and t not in clean:
-                clean.append(t)
-        with self.db.write() as conn:
-            conn.execute("DELETE FROM file_tags WHERE file_id = ? AND source = 'user'", (file_id,))
-            for t in clean:
-                conn.execute("INSERT INTO tags (name) VALUES (?) ON CONFLICT(name) DO NOTHING", (t,))
-                tag_id = conn.execute("SELECT id FROM tags WHERE name = ?", (t,)).fetchone()["id"]
-                conn.execute(
-                    "INSERT INTO file_tags (file_id, tag_id, source) VALUES (?, ?, 'user') "
-                    "ON CONFLICT(file_id, tag_id) DO UPDATE SET source = 'user'", (file_id, tag_id))
-            conn.execute("DELETE FROM tags WHERE id NOT IN (SELECT tag_id FROM file_tags)")
-            conn.execute("UPDATE files SET updated_at = ? WHERE id = ?", (utcnow(), file_id))
-        return self.detail(file_id)
